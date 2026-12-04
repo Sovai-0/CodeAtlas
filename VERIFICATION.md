@@ -1,6 +1,18 @@
 # Верификация CodeAtlas 0.3.0 (AI Context OS)
 
-> **0.2.2:** глобальный режим `codeatlas serve` без `--project` — сервер сам находит проиндексированный проект (рабочая папка → аргумент `project` → MCP roots), а в папках без `.codeatlas/index.db` говорит агенту не вызывать инструменты и никогда не создаёт индекс (покрыто `scripts/smoke.py`).
+## 0. Что изменено и замерено в 0.3.0 (scripts/agent_bench.py на saas-booking-monolith)
+
+| Сценарий | 0.2.3 (до) | 0.3.0 (после) |
+| --- | --- | --- |
+| **1. Точный путь** (src/orders/transitions.ts) | 1101 мс, без [chain], без теста | **222 мс (~5x быстрее)**, [chain] (POST → changeOrderStatus → canTransition) + тест |
+| **2. Точный path:symbol** (	ransitions.ts:changeOrderStatus) | 1115 мс, без [chain] | **211 мс (~5.3x быстрее)**, [chain] + прямой тест |
+| **3. Симптом на русском** (*«почему слетает авторизация и сессия»*) | 1224 ток (превысил 1200), лишняя память | **879–1191 ток (<= 1200)**, нитка equirePlatformPage → getCurrentActor → loadActor → Company + session-expiry.int.test.ts:112 (против 1938 ток у g на одном CLAUDE.md) |
+| **4. Сквозной поток отмены** (*«от HTTP-роута до базы и чем проверить»*) | 1294 ток (превысил 1200), has_chain=false, 	est=false | **1165 ток (<= 1200)**, сквозная нитка POST → cancelOrderByToken → commitStatusChange → applyStatusChange → writeAudit + order-events.int.test.ts:205 |
+| **6. Жёсткий бюджет max_tokens=120** (0 совпадений и совпадение) | **Ошибка / пробитие лимита** (~164–487 ток) | **110 / 110 BPE-токенов (100% <= 120)**, координаты сохранены |
+| **7. Локальная правка файла поверх context_cache** | Ложный stale=0 (alse) | **Честный stale=1 (	rue)** + метка !stale на файле |
+| **8. Повтор с тем же session_id** | .0% экономии (дубль полного ответа) | **−93.2% токенов** (epeat=1 с сохранением ключевых path:start-end на случай /compact) |
+
+> **0.2.3 / 0.2.2:** глобальный режим codeatlas serve без --project — пустой 	ools/list для codex-mcp-client в непроиндексированных папках, изоляция по границе .git и защита при удалении .codeatlas на лету.
 
 ## 1. Автотесты и проверка протокола
 

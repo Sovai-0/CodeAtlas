@@ -6,3 +6,5 @@ dist/
 /apps/desktop/gen/schemas/
 *.log
 /.venv/
+__pycache__/
+*.pyc
