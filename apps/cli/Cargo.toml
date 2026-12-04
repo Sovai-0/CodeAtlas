@@ -1,0 +1,14 @@
+[package]
+name = "codeatlas"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+atlas-contract.workspace = true
+atlas-core.workspace = true
+clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3", features = ["transport-io"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

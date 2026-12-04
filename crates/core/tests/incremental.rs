@@ -1,0 +1,335 @@
+use atlas_core::{
+    build_context_pack, changes, context, delta, export_jsonl, format, graph, handoff,
+    inspect_flow, install_agent_guide, memory, overview, remove_index_dir, search, semantic,
+    source, update, ContextLevel, GraphOptions, IndexJob,
+};
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+fn refresh(root: &Path) -> anyhow::Result<atlas_core::Change> {
+    update(
+        root,
+        IndexJob {
+            cancelled: &AtomicBool::new(false),
+            rebuild: false,
+            progress: &|_| {},
+        },
+    )
+}
+
+#[test]
+fn updates_only_changed_files_and_preserves_last_snapshot_on_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("login.py"),
+        "def check_login(user):\n    return user\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("booking.py"),
+        "def change_booking_status():\n    return 'ready'\n",
+    )
+    .unwrap();
+    let first = refresh(root).unwrap();
+    assert_eq!((first.revision, first.parsed), (1, 2));
+    assert!(root.join(".codeatlas/.gitignore").is_file());
+    assert!(search(root, "check_login", 4)
+        .unwrap()
+        .iter()
+        .any(|item| item.node.name == "check_login"));
+
+    let indexed = search(root, "check_login", 4).unwrap();
+    let id = indexed
+        .iter()
+        .find(|item| item.node.name == "check_login")
+        .unwrap()
+        .node
+        .id
+        .clone();
+
+    fs::write(
+        root.join("login.py"),
+        "\n\ndef check_login(user):\n    return bool(user)\n",
+    )
+    .unwrap();
+    assert!(source(root, "login.py", None, None).unwrap().stale);
+    let cancelled = AtomicBool::new(false);
+    let failed = update(
+        root,
+        IndexJob {
+            cancelled: &cancelled,
+            rebuild: false,
+            progress: &|progress| {
+                if progress.message == "Resolving project relationships" {
+                    cancelled.store(true, Ordering::Release);
+                }
+            },
+        },
+    );
+    assert!(failed.is_err());
+    assert_eq!(overview(root).unwrap().revision, 1);
+
+    let changed = refresh(root).unwrap();
+    assert_eq!(
+        (changed.revision, changed.parsed, changed.modified),
+        (2, 1, 1)
+    );
+    assert!(search(root, "check_login", 4)
+        .unwrap()
+        .iter()
+        .any(|hit| hit.node.id == id));
+    assert!(!source(root, "login.py", None, None).unwrap().stale);
+    assert_eq!(refresh(root).unwrap().parsed, 0);
+
+    fs::remove_file(root.join("booking.py")).unwrap();
+    assert_eq!(refresh(root).unwrap().removed, 1);
+    assert!(search(root, "change_booking_status", 4).unwrap().is_empty());
+    assert_eq!(changes(root, 10).unwrap().len(), 3);
+
+    // Explicit JSONL export works on demand without slowing down every file save
+    export_jsonl(root).unwrap();
+    assert!(root.join(".codeatlas/graphs/impact.jsonl").is_file());
+    assert_eq!(
+        graph(
+            root,
+            GraphOptions {
+                kind: "files".into(),
+                ..GraphOptions::default()
+            }
+        )
+        .unwrap()
+        .nodes
+        .len(),
+        1
+    );
+
+    assert!(remove_index_dir(root).unwrap());
+    assert!(!root.join(".codeatlas").exists());
+}
+
+#[test]
+fn exclusion_redaction_and_explicit_guide_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), "local/\n").unwrap();
+    fs::create_dir(root.join("local")).unwrap();
+    fs::write(root.join("local/ignore.py"), "secret_search_term\n").unwrap();
+    fs::write(root.join(".env.development"), "hidden_secret_from_env").unwrap();
+    fs::write(
+        root.join("app.py"),
+        "password = 'never_index_aa5ac'\ndef run(): return 1\n",
+    )
+    .unwrap();
+    fs::write(root.join("AGENTS.md"), "# Existing instructions\r\n").unwrap();
+    refresh(root).unwrap();
+    assert!(!source(root, "app.py", None, None)
+        .unwrap()
+        .text
+        .contains("never_index_aa5ac"));
+    assert!(source(root, ".env.development", None, None).is_err());
+    assert!(source(root, "local/ignore.py", None, None).is_err());
+    assert!(source(root, "../app.py", None, None).is_err());
+    assert!(search(root, "never_index_aa5ac", 4).unwrap().is_empty());
+    assert!(install_agent_guide(root, "agents").unwrap().updated);
+    assert!(!install_agent_guide(root, "agents").unwrap().updated);
+    let guide = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(guide.starts_with("# Existing instructions\r\n"));
+    assert!(guide.contains("atlas_context"));
+    assert_eq!(guide.matches("<!-- codeatlas:begin -->").count(), 1);
+}
+
+#[test]
+fn readers_keep_the_previous_revision_during_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.py"), "import b\n\ndef a(): return True\n").unwrap();
+    fs::write(root.join("b.py"), "import a\n\ndef b(): return False\n").unwrap();
+    refresh(root).unwrap();
+    let prior = overview(root).unwrap();
+    assert_eq!(prior.dependency_cycles, vec![vec!["a.py", "b.py"]]);
+    fs::write(root.join("b.py"), "def current(): return True\n").unwrap();
+
+    let (writing, wait_for_writer) = std::sync::mpsc::sync_channel(0);
+    let (resume, wait_for_reader) = std::sync::mpsc::sync_channel(0);
+    std::thread::scope(|tasks| {
+        let writer = tasks.spawn(move || {
+            update(
+                root,
+                IndexJob {
+                    cancelled: &AtomicBool::new(false),
+                    rebuild: false,
+                    progress: &|progress| {
+                        if progress.message == "Resolving project relationships" {
+                            writing.send(()).unwrap();
+                            wait_for_reader.recv().unwrap();
+                        }
+                    },
+                },
+            )
+            .unwrap()
+        });
+        wait_for_writer
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let during = overview(root);
+        resume.send(()).unwrap();
+        assert_eq!(during.unwrap().revision, prior.revision);
+        assert_eq!(writer.join().unwrap().parsed, 1);
+    });
+    assert!(overview(root).unwrap().dependency_cycles.is_empty());
+}
+
+#[test]
+fn semantic_search_memory_staleness_delta_flow_and_handoff_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/auth")).unwrap();
+    fs::create_dir_all(root.join("src/billing")).unwrap();
+    fs::write(
+        root.join("src/auth/session.py"),
+        "\"\"\"Handles JWT session lifecycle and automatic refresh.\"\"\"\ndef refresh_access_token(refresh_token: str) -> str:\n    \"\"\"Reissues expired user session token or logs out on invalid token.\"\"\"\n    return validate_jwt_expiry(refresh_token)\n\ndef validate_jwt_expiry(token: str) -> str:\n    return token\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/billing/invoice.py"),
+        "def calculate_vat_tax(amount: float) -> float:\n    return amount * 0.2\n",
+    )
+    .unwrap();
+
+    let first = refresh(root).unwrap();
+    assert_eq!(first.revision, 1);
+
+    // 1. Multilingual Russian symptom -> English symbol semantic retrieval
+    if semantic::is_semantic_available() {
+        assert!(first.embedded_symbols >= 3);
+        let ctx = context(
+            root,
+            "почему пользователь вылетает из аккаунта при истечении сессии",
+            900,
+        )
+        .unwrap();
+        assert!(
+            ctx.hits
+                .iter()
+                .any(|h| h.node.span.path == "src/auth/session.py"),
+            "Expected semantic search to locate src/auth/session.py, got: {:?}",
+            ctx.hits
+        );
+        assert!(
+            ctx.estimated_tokens < 450,
+            "ACF must stay compact: {} tokens",
+            ctx.estimated_tokens
+        );
+    }
+
+    // 2. Feature Flow Slicer
+    let (_, flow_slice) = inspect_flow(root, "refresh_access_token", 3, 20).unwrap();
+    assert!(flow_slice
+        .forward_steps
+        .iter()
+        .any(|step| step.to_node.name == "validate_jwt_expiry"));
+
+    // 3. Persistent Project Memory + Anchor Staleness Detection
+    memory::record(
+        root,
+        memory::RecordMemoryInput {
+            kind: "solved_bug".into(),
+            title: "Random logout on parallel requests".into(),
+            summary: "Added mutex lock around refresh_access_token".into(),
+            details: String::new(),
+            anchors: vec!["refresh_access_token".into()],
+            tags: vec!["auth".into()],
+            agent: "codex".into(),
+        },
+    )
+    .unwrap();
+
+    // Session watermark starts unverified for unknown session
+    let unverified = delta::compute_delta(root, None, Some("ag-worker-1")).unwrap();
+    assert!(!unverified.session_verified);
+
+    // Register session watermark via L2 context pack
+    let pack = build_context_pack(
+        root,
+        "refresh_access_token",
+        ContextLevel::L2,
+        1000,
+        Some("ag-worker-1"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let acf = format::render_context_acf(&pack);
+    assert!(acf.contains("[memory]"));
+    assert!(acf.contains("fresh"));
+
+    // Create Handoff Task T-001 and verify file lock conflict detection
+    let task = handoff::create_task(
+        root,
+        handoff::CreateTaskInput {
+            title: "Add user_id param to refresh_access_token".into(),
+            role: "backend".into(),
+            goal: "Require explicit user_id during token rotation".into(),
+            constraints: vec!["Preserve return type".into()],
+            scope_paths: vec!["src/auth".into()],
+            depends_on: Vec::new(),
+            created_by: "codex".into(),
+            max_tokens: 900,
+        },
+    )
+    .unwrap();
+    assert_eq!(task.id, "T-001");
+    let (_, _, no_conflict) =
+        handoff::claim_or_get_task(root, "T-001", Some("antigravity-1"), true).unwrap();
+    assert!(no_conflict.is_empty());
+
+    // Modify signature of `refresh_access_token` and add a new helper
+    fs::write(
+        root.join("src/auth/session.py"),
+        "def refresh_access_token(refresh_token: str, user_id: int) -> str:\n    return validate_jwt_expiry(refresh_token)\n\ndef validate_jwt_expiry(token: str) -> str:\n    return token\n\ndef revoke_all_sessions(user_id: int) -> None:\n    pass\n",
+    )
+    .unwrap();
+
+    let done = handoff::complete_task(
+        root,
+        "T-001",
+        "Added user_id parameter and revoke_all_sessions",
+        None,
+    )
+    .unwrap();
+    assert_eq!(done["completed_revision"].as_u64(), Some(2));
+
+    // Verified session `ag-worker-1` now receives exact AST symbol delta (rev 1 -> 2)!
+    let d = delta::compute_delta(root, None, Some("ag-worker-1")).unwrap();
+    assert!(d.session_verified);
+    assert!(!d.up_to_date);
+    assert!(d
+        .signatures_changed
+        .iter()
+        .any(|s| s.contains("refresh_access_token")));
+    assert!(d
+        .symbols_added
+        .iter()
+        .any(|s| s.contains("revoke_all_sessions")));
+
+    // Earlier memory entry anchored to `refresh_access_token` is now automatically flagged stale!
+    let pack_after = build_context_pack(
+        root,
+        "refresh_access_token",
+        ContextLevel::L2,
+        1000,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let acf_after = format::render_context_acf(&pack_after);
+    assert!(
+        acf_after.contains("!verify:signature_changed"),
+        "Expected stale anchor warning in ACF:\n{acf_after}"
+    );
+}

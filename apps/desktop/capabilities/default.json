@@ -1,0 +1,6 @@
+{
+  "identifier": "desktop-local",
+  "description": "Local project selection and native desktop window",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

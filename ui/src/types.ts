@@ -1,0 +1,47 @@
+export interface RecentProject { root: string; name: string; auto_update?: boolean }
+export interface RemoveResult { removed: boolean; closed_active: boolean; deleted_index: boolean }
+export interface McpSnippet { binary: string; json: string; toml: string }
+export type Phase = "idle" | "scanning" | "indexing" | "ready" | "cancelled" | "error";
+export interface ProjectStatus { phase: Phase; current: number; total: number; message: string; auto_update: boolean }
+export interface Overview {
+  root: string; name: string; revision: number; indexed_at: number;
+  files: number; symbols: number; edges: number; unresolved: number;
+  languages: Record<string, number>; modules: string[]; coverage: Record<string, number>;
+  dependency_cycles: string[][]; possibly_unreferenced_symbols: string[];
+}
+export interface Span { path: string; start_line: number; end_line: number }
+export interface GraphNode { id: string; name: string; kind: string; language: string; span: Span; metadata?: Record<string, unknown> }
+export type Confidence = "explicit" | "resolved" | "inferred";
+export interface GraphEdge { source: string; target: string; kind: string; confidence: Confidence; evidence: Span; reason: string }
+export interface Reference { source: string; query: string; kind: string; evidence: Span }
+export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: Reference[]; truncated: boolean }
+export type GraphKind = "files" | "dependencies" | "calls" | "architecture" | "dataflow" | "api" | "impact" | "tests";
+export interface GraphRequest {
+  kind: GraphKind; center?: string; depth?: number; limit?: number;
+  query?: string; language?: string; confidence?: Confidence; group?: string;
+}
+export interface SearchHit { node: GraphNode; snippet: string; reason: string; evidence: Span }
+export interface SourceResult { path: string; language: string; start_line: number; end_line: number; text: string; stale: boolean }
+export interface ContextResult {
+  query: string; level?: string; max_tokens: number; estimated_tokens: number; acf?: string; hits: SearchHit[];
+  revision: number; indexed_at: number; stale: boolean;
+}
+export interface ChangeEntry { revision: number; indexed_at: number; added: number; modified: number; removed: number; duration_ms: number; parsed: number; paths: Record<string, string[]>; architecture?: Record<string, string[]> }
+export interface RetrievalMetrics {
+  files_read: number; path_hits: number; expected_path_count?: number; estimated_context_tokens: number; milliseconds: number;
+}
+export interface BenchmarkCase {
+  query: string; expected_path_count: number; codeatlas: RetrievalMetrics; ripgrep: RetrievalMetrics;
+}
+export interface BenchmarkSummary {
+  atlas_path_recall: string; rg_path_recall: string;
+  total_atlas_bpe_tokens: number; total_rg_bpe_tokens: number; retrieval_token_savings_pct: number;
+}
+export interface Metrics {
+  latest: ChangeEntry | null;
+  benchmark: { max_tokens: number; summary?: BenchmarkSummary; cases: BenchmarkCase[] } | null;
+  estimated_full_source_tokens: number; indexed_source_bytes: number;
+  semantic_enabled?: boolean; symbol_vectors?: number; memory_entries?: number;
+  agent_actual_tokens: unknown;
+}
+export interface GuideResult { path: string; updated: boolean }

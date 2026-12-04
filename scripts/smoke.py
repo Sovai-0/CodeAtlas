@@ -1,0 +1,233 @@
+"""Exercise the packaged CLI and the v0.2 7-tool MCP stdio protocol."""
+
+import json
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+TOOLS = {
+    "atlas_context",
+    "atlas_inspect",
+    "atlas_search",
+    "atlas_delta",
+    "atlas_memory",
+    "atlas_handoff",
+    "atlas_refresh",
+}
+
+
+def cli_json(binary, root, *args):
+    result = subprocess.run(
+        [binary, "--project", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    return json.loads(result.stdout)
+
+
+def cli_acf(binary, root, *args):
+    result = subprocess.run(
+        [binary, "--project", str(root), "--format", "acf", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    return result.stdout
+
+
+def mcp(binary, root):
+    with subprocess.Popen(
+        [binary, "serve", "--project", str(root)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+        text=True,
+    ) as server:
+        responses = queue.Queue()
+
+        def read():
+            for line in server.stdout:
+                responses.put(line)
+
+        threading.Thread(target=read, daemon=True).start()
+
+        def send(method, params=None, request_id=None):
+            req = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                req["params"] = params
+            if request_id is not None:
+                req["id"] = request_id
+            server.stdin.write(json.dumps(req) + "\n")
+            server.stdin.flush()
+            if request_id is not None:
+                while True:
+                    response = json.loads(responses.get(timeout=30))
+                    if response.get("id") == request_id:
+                        assert "error" not in response, response
+                        return response["result"]
+            return None
+
+        def call_text(name, arguments, request_id):
+            response = send("tools/call", {"name": name, "arguments": arguments}, request_id)
+            assert not response.get("isError"), response
+            assert "structuredContent" not in response or response["structuredContent"] is None, (
+                "MCP tools should emit single-copy text without duplicate structuredContent"
+            )
+            return response["content"][0]["text"]
+
+        try:
+            hello = send(
+                "initialize",
+                {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "codeatlas-smoke", "version": "2"},
+                },
+                1,
+            )
+            assert hello["serverInfo"]["name"] == "codeatlas"
+            send("notifications/initialized")
+
+            listed = {tool["name"] for tool in send("tools/list", {}, 2)["tools"]}
+            assert listed == TOOLS, f"Unexpected tools: {listed}"
+
+            # 1. Record project memory
+            mem_out = call_text(
+                "atlas_memory",
+                {
+                    "action": "record",
+                    "kind": "solved_bug",
+                    "title": "Status race condition",
+                    "summary": "Always lock booking row before status update",
+                    "anchors": ["change_booking_status"],
+                },
+                3,
+            )
+            assert "@atlas memory recorded" in mem_out, mem_out
+
+            # 2. L2 Context with session registration
+            ctx_out = call_text(
+                "atlas_context",
+                {
+                    "query": "change booking status",
+                    "level": "L2",
+                    "max_tokens": 900,
+                    "session_id": "codex-smoke",
+                },
+                4,
+            )
+            assert "@atlas project=" in ctx_out and "booking.py" in ctx_out and "[memory]" in ctx_out, ctx_out
+
+            # 3. Inspect execution flow
+            flow_out = call_text(
+                "atlas_inspect",
+                {"target": "close", "mode": "flow"},
+                5,
+            )
+            assert "change_booking_status" in flow_out, flow_out
+
+            # 4. Create & claim Handoff task
+            handoff_out = call_text(
+                "atlas_handoff",
+                {
+                    "action": "create",
+                    "title": "Update booking close logic",
+                    "role": "backend",
+                    "goal": "Add reason parameter to close_booking",
+                    "scope_paths": ["booking.py"],
+                },
+                6,
+            )
+            assert "id=T-001" in handoff_out, handoff_out
+
+            # 5. Edit file, refresh index, and verify AST Delta
+            (root / "booking.py").write_text(
+                "def change_booking_status(reason: str = 'done'):\n    return reason\n",
+                encoding="utf-8",
+            )
+            refreshed = call_text("atlas_refresh", {}, 7)
+            assert "parsed=1" in refreshed, refreshed
+
+            delta_out = call_text("atlas_delta", {"session_id": "codex-smoke"}, 8)
+            assert "!sig_changed:" in delta_out and "change_booking_status" in delta_out, delta_out
+
+            # 6. Hybrid search
+            search_out = call_text("atlas_search", {"query": "change_booking_status"}, 9)
+            assert "booking.py" in search_out, search_out
+        finally:
+            server.stdin.close()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.terminate()
+
+
+def verify_branch_switch(binary, root):
+    def git(*args):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=CodeAtlas QA",
+                "-c",
+                "user.email=239540422+Sovai-0@users.noreply.github.com",
+                "-C",
+                str(root),
+                *args,
+            ],
+            check=True,
+            capture_output=True,
+            timeout=10,
+        )
+
+    git("init", "-b", "main")
+    git("add", "--", "booking.py", "staff.py")
+    git("commit", "-m", "Initial fixture")
+    git("switch", "-c", "alternate")
+    (root / "alternate.py").write_text("def alternate_only(): return 1\n", encoding="utf-8")
+    git("add", "--", "alternate.py")
+    git("commit", "-m", "Add alternate fixture")
+    assert cli_json(binary, root, "update")["added"] == 1
+    git("switch", "main")
+    result = cli_json(binary, root, "update")
+    assert result["removed"] == 1 and result["paths"]["removed"] == ["alternate.py"], result
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="codeatlas-smoke-") as directory:
+        root = Path(directory)
+        (root / "booking.py").write_text(
+            "def change_booking_status():\n    return 'open'\n", encoding="utf-8"
+        )
+        (root / "staff.py").write_text(
+            "from booking import change_booking_status\n\ndef close():\n    return change_booking_status()\n",
+            encoding="utf-8",
+        )
+        first = cli_json(binary, root, "index")
+        assert first["parsed"] == 2 and first["revision"] == 1, first
+        assert cli_json(binary, root, "update")["parsed"] == 0
+        assert (
+            cli_json(binary, root, "symbol", "change_booking_status")["result"]["node"]["span"]["path"]
+            == "booking.py"
+        )
+        assert cli_json(binary, root, "callers", "change_booking_status")["result"]["edges"]
+        acf_ctx = cli_acf(binary, root, "context", "change booking status")
+        assert "@atlas" in acf_ctx and "[focus]" in acf_ctx, acf_ctx
+
+        mcp(binary, root)
+        assert cli_json(binary, root, "overview")["revision"] == 2
+        verify_branch_switch(binary, root)
+    print("CLI and 7 v0.2 MCP tools passed the end-to-end protocol smoke test!")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/release/codeatlas.exe": "codeatlas.exe"
+    }
+  }
+}

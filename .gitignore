@@ -2,5 +2,7 @@
 node_modules/
 dist/
 /.codeatlas/
+/models/
+/apps/desktop/gen/schemas/
 *.log
 /.venv/

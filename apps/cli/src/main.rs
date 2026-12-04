@@ -1,0 +1,480 @@
+mod mcp;
+
+use anyhow::{Context, Result};
+use atlas_core::{delta, format, handoff, memory, ContextLevel, GraphOptions, IndexJob, Relation};
+use clap::{Parser, Subcommand};
+use serde_json::{json, Value};
+use std::{
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "codeatlas",
+    version,
+    about = "Local AI Context Operating System for coding agents"
+)]
+struct Args {
+    #[arg(long, global = true, default_value = ".")]
+    project: PathBuf,
+    /// Output format: "json" (compact JSON) or "acf" (Atlas Compact Format text) or "pretty"
+    #[arg(long, global = true, default_value = "json")]
+    format: String,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Index {
+        #[arg(long)]
+        rebuild: bool,
+    },
+    Update,
+    Export,
+    Overview,
+    Search {
+        query: String,
+        #[arg(long, default_value = "all")]
+        mode: String,
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+    },
+    Symbol {
+        target: String,
+    },
+    Dependencies {
+        target: String,
+    },
+    Callers {
+        target: String,
+    },
+    Callees {
+        target: String,
+    },
+    Flow {
+        target: String,
+        #[arg(long, default_value_t = 3)]
+        depth: usize,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    Impact {
+        target: String,
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+    },
+    Context {
+        query: String,
+        #[arg(long, default_value = "L2")]
+        level: String,
+        #[arg(long)]
+        max_tokens: Option<usize>,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        since_rev: Option<u64>,
+    },
+    Delta {
+        #[arg(long)]
+        since_rev: Option<u64>,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    Memory {
+        action: String,
+        #[arg(long, default_value = "decision")]
+        kind: String,
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long)]
+        anchor: Vec<String>,
+    },
+    Handoff {
+        action: String,
+        #[arg(long)]
+        task_id: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long)]
+        scope: Vec<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    Explain {
+        target: String,
+    },
+    Changes {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    Stats,
+    Serve,
+    Graph {
+        kind: String,
+        #[arg(long)]
+        center: Option<String>,
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+        #[arg(long, default_value_t = 120)]
+        limit: usize,
+    },
+    Source {
+        path: String,
+        #[arg(long)]
+        start_line: Option<u32>,
+        #[arg(long)]
+        end_line: Option<u32>,
+    },
+    Benchmark {
+        #[arg(long)]
+        cases: PathBuf,
+        #[arg(long, default_value_t = 1_500)]
+        max_tokens: usize,
+    },
+    InstallGuide {
+        target: String,
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let root = atlas_core::project_root(&args.project)?;
+    let fmt = args.format.trim().to_ascii_lowercase();
+    let want_acf = fmt == "acf" || fmt == "text";
+
+    let output = match args.command {
+        Command::Serve => return mcp::serve(root).await,
+        Command::Index { rebuild } => serde_json::to_value(refresh(&root, rebuild, true)?)?,
+        Command::Update => serde_json::to_value(refresh(&root, false, true)?)?,
+        Command::Export => atlas_core::export_jsonl(&root)?,
+        Command::Overview => serde_json::to_value(atlas_core::overview(&root)?)?,
+        Command::Search { query, mode, limit } => {
+            let hits = atlas_core::search_filtered(&root, &query, &mode, limit)?;
+            if want_acf {
+                let rev = latest_rev(&root);
+                return print_raw(&format::render_search_acf(rev, &hits));
+            }
+            envelope(&root, hits)?
+        }
+        Command::Symbol { target } => envelope(&root, symbol(&root, &target)?)?,
+        Command::Dependencies { target } => envelope(
+            &root,
+            atlas_core::related(&root, &target, Relation::Dependencies, 1, 100)?,
+        )?,
+        Command::Callers { target } => envelope(
+            &root,
+            atlas_core::related(&root, &target, Relation::Callers, 1, 100)?,
+        )?,
+        Command::Callees { target } => envelope(
+            &root,
+            atlas_core::related(&root, &target, Relation::Callees, 1, 100)?,
+        )?,
+        Command::Flow {
+            target,
+            depth,
+            limit,
+        } => {
+            let (rev, slice) = atlas_core::inspect_flow(&root, &target, depth, limit)?;
+            if want_acf {
+                return print_raw(&format::render_flow_acf(rev, &slice));
+            }
+            envelope(&root, slice)?
+        }
+        Command::Impact { target, depth } => {
+            let g = atlas_core::related(&root, &target, Relation::Impact, depth, 100)?;
+            if want_acf {
+                return print_raw(&format::render_graph_acf(
+                    latest_rev(&root),
+                    "impact",
+                    &target,
+                    &g,
+                ));
+            }
+            envelope(&root, g)?
+        }
+        Command::Context {
+            query,
+            level,
+            max_tokens,
+            session,
+            since_rev,
+        } => {
+            let lvl = ContextLevel::parse(Some(&level));
+            let budget = max_tokens.unwrap_or_else(|| lvl.default_budget());
+            if want_acf {
+                let pack = atlas_core::build_context_pack(
+                    &root,
+                    &query,
+                    lvl,
+                    budget,
+                    session.as_deref(),
+                    since_rev,
+                    &[],
+                )?;
+                return print_raw(&format::render_context_acf(&pack));
+            }
+            serde_json::to_value(atlas_core::context(&root, &query, budget)?)?
+        }
+        Command::Delta { since_rev, session } => {
+            let d = delta::compute_delta(&root, since_rev, session.as_deref())?;
+            if want_acf {
+                return print_raw(&format::render_delta_acf(&d));
+            }
+            serde_json::to_value(d)?
+        }
+        Command::Memory {
+            action,
+            kind,
+            query,
+            title,
+            summary,
+            anchor,
+        } => match action.as_str() {
+            "record" | "add" => memory::record(
+                &root,
+                memory::RecordMemoryInput {
+                    kind,
+                    title: title.unwrap_or_else(|| "Note".into()),
+                    summary: summary.unwrap_or_default(),
+                    details: String::new(),
+                    anchors: anchor,
+                    tags: Vec::new(),
+                    agent: "cli".into(),
+                },
+            )?,
+            "search" => {
+                let hits = memory::search_memory(
+                    &root,
+                    None,
+                    query.as_deref().unwrap_or(""),
+                    &anchor,
+                    10,
+                )?;
+                if want_acf {
+                    return print_raw(&format::render_memory_acf(&hits, &[], None));
+                }
+                serde_json::to_value(hits)?
+            }
+            _ => {
+                let entries = memory::read_all_entries(&root)?;
+                let conv = memory::read_conventions(&root).ok();
+                if want_acf {
+                    return print_raw(&format::render_memory_acf(&[], &entries, conv.as_ref()));
+                }
+                json!({"conventions": conv, "entries": entries})
+            }
+        },
+        Command::Handoff {
+            action,
+            task_id,
+            title,
+            role,
+            goal,
+            scope,
+            agent,
+            summary,
+        } => match action.as_str() {
+            "create" => {
+                let task = handoff::create_task(
+                    &root,
+                    handoff::CreateTaskInput {
+                        title: title.unwrap_or_else(|| "Task".into()),
+                        role,
+                        goal: goal.unwrap_or_default(),
+                        constraints: Vec::new(),
+                        scope_paths: scope,
+                        depends_on: Vec::new(),
+                        created_by: agent.unwrap_or_else(|| "cli".into()),
+                        max_tokens: 1_000,
+                    },
+                )?;
+                if want_acf {
+                    return print_raw(&format::render_handoff_acf(&task, None, &[]));
+                }
+                serde_json::to_value(task)?
+            }
+            "claim" | "get" => {
+                let (task, d, locks) = handoff::claim_or_get_task(
+                    &root,
+                    task_id.as_deref().unwrap_or(""),
+                    agent.as_deref(),
+                    action == "claim",
+                )?;
+                if want_acf {
+                    return print_raw(&format::render_handoff_acf(&task, d.as_ref(), &locks));
+                }
+                json!({"task": task, "delta": d, "lock_conflicts": locks})
+            }
+            "complete" => handoff::complete_task(
+                &root,
+                task_id.as_deref().unwrap_or(""),
+                summary.as_deref().unwrap_or(""),
+                None,
+            )?,
+            _ => json!({
+                "tasks": handoff::read_tasks(&root)?,
+                "locks": handoff::read_locks(&root)?,
+            }),
+        },
+        Command::Explain { target } => envelope(&root, explain(&root, &target)?)?,
+        Command::Changes { limit } => serde_json::to_value(atlas_core::changes(&root, limit)?)?,
+        Command::Stats => atlas_core::metrics(&root)?,
+        Command::Graph {
+            kind,
+            center,
+            depth,
+            limit,
+        } => envelope(
+            &root,
+            atlas_core::graph(
+                &root,
+                GraphOptions {
+                    kind,
+                    center,
+                    depth: Some(depth),
+                    limit: Some(limit),
+                    ..GraphOptions::default()
+                },
+            )?,
+        )?,
+        Command::Source {
+            path,
+            start_line,
+            end_line,
+        } => envelope(
+            &root,
+            atlas_core::source(&root, &path, start_line, end_line)?,
+        )?,
+        Command::Benchmark { cases, max_tokens } => {
+            let bytes = std::fs::read(&cases)
+                .with_context(|| format!("Could not read {}", cases.display()))?;
+            let cases: Vec<atlas_core::BenchmarkCase> = serde_json::from_slice(&bytes)?;
+            let report = atlas_core::benchmark(&root, &cases, max_tokens)?;
+            atlas_core::write_benchmark(&root, &report)?;
+            report
+        }
+        Command::InstallGuide { target, confirm } => {
+            if !confirm {
+                anyhow::bail!("Use --confirm to add the CodeAtlas block");
+            }
+            serde_json::to_value(atlas_core::install_agent_guide(&root, &target)?)?
+        }
+    };
+
+    let mut stdout = io::stdout().lock();
+    if fmt == "pretty" {
+        serde_json::to_writer_pretty(&mut stdout, &output)?;
+    } else {
+        // Compact single-line JSON by default to save agent tokens in CLI mode too!
+        serde_json::to_writer(&mut stdout, &output)?;
+    }
+    writeln!(stdout)?;
+    Ok(())
+}
+
+fn print_raw(text: &str) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    write!(stdout, "{text}")?;
+    if !text.ends_with('\n') {
+        writeln!(stdout)?;
+    }
+    Ok(())
+}
+
+fn latest_rev(root: &Path) -> u64 {
+    atlas_core::changes(root, 1)
+        .ok()
+        .and_then(|mut c| c.pop())
+        .map_or(0, |c| c.revision)
+}
+
+pub(crate) fn refresh(root: &Path, rebuild: bool, interactive: bool) -> Result<atlas_core::Change> {
+    let cancelled = AtomicBool::new(false);
+    let show = interactive && io::stderr().is_terminal();
+    progress_refresh(root, rebuild, &cancelled, show)
+}
+
+pub(crate) fn progress_refresh(
+    root: &Path,
+    rebuild: bool,
+    cancelled: &AtomicBool,
+    show: bool,
+) -> Result<atlas_core::Change> {
+    atlas_core::update(
+        root,
+        IndexJob {
+            cancelled,
+            rebuild,
+            progress: &|progress| {
+                if show {
+                    eprintln!(
+                        "{} {}/{} {}",
+                        progress.phase, progress.current, progress.total, progress.message
+                    );
+                }
+            },
+        },
+    )
+}
+
+pub(crate) fn envelope(root: &Path, data: impl serde::Serialize) -> Result<Value> {
+    let revision = atlas_core::changes(root, 1)?
+        .pop()
+        .context("Index is not ready")?;
+    Ok(json!({"revision": revision.revision, "indexed_at": revision.indexed_at, "result": data}))
+}
+
+pub(crate) fn symbol(root: &Path, target: &str) -> Result<Value> {
+    let node = atlas_core::get_node(root, target)?;
+    let excerpt = if node.kind == "module" {
+        None
+    } else {
+        Some(atlas_core::source(
+            root,
+            &node.span.path,
+            Some(node.span.start_line.max(1)),
+            Some(
+                node.span
+                    .end_line
+                    .min(node.span.start_line.saturating_add(24)),
+            ),
+        )?)
+    };
+    Ok(json!({"node": node, "source": excerpt}))
+}
+
+pub(crate) fn explain(root: &Path, target: &str) -> Result<Value> {
+    let node = atlas_core::get_node(root, target)?;
+    let kind = if node.kind == "module" {
+        "architecture"
+    } else {
+        "impact"
+    };
+    let graph = atlas_core::graph(
+        root,
+        GraphOptions {
+            kind: kind.into(),
+            center: Some(node.id.clone()),
+            depth: Some(1),
+            limit: Some(35),
+            ..GraphOptions::default()
+        },
+    )?;
+    Ok(json!({"node": node, "relationships": graph}))
+}

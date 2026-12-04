@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "CodeAtlas",
+  "version": "0.2.1",
+  "identifier": "local.codeatlas.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../ui run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm --prefix ../ui run build",
+    "frontendDist": "../../ui/dist"
+  },
+  "app": {
+    "windows": [
+      {"label": "main", "title": "CodeAtlas", "width": 1320, "height": 850, "minWidth": 750, "minHeight": 540}
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../../models/multilingual-e5-small-int8/": "models/multilingual-e5-small-int8/"
+    },
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "shortDescription": "Local code intelligence for developers and agents",
+    "longDescription": "Build and explore local project graphs, find relevant code and supply focused, cited context to coding agents."
+  }
+}

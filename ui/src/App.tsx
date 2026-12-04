@@ -1,0 +1,502 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errMsg } from "./api";
+import type * as T from "./types";
+
+const GraphView = lazy(() => import("./GraphView"));
+
+type Tab = "graph" | "search" | "context" | "changes" | "metrics";
+const KINDS: T.GraphKind[] = ["files", "dependencies", "calls", "architecture", "dataflow", "api", "impact", "tests"];
+const TABS: Tab[] = ["graph", "search", "context", "changes", "metrics"];
+const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
+
+export default function App() {
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    (localStorage.getItem("theme") as "light" | "dark") ??
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  const [root, setRoot] = useState<string | null>(null);
+  const [recent, setRecent] = useState<T.RecentProject[]>([]);
+  const [status, setStatus] = useState<T.ProjectStatus | null>(null);
+  const [overview, setOverview] = useState<T.Overview | null>(null);
+  const [tab, setTab] = useState<Tab>("graph");
+  const [error, setError] = useState<string | null>(null);
+  const [sel, setSel] = useState<T.GraphNode | null>(null);
+  const [source, setSource] = useState<T.SourceResult | null>(null);
+  const [relationship, setRelationship] = useState<T.GraphEdge | null>(null);
+  const [typedPath, setTypedPath] = useState("");
+  const [focus, setFocus] = useState<{ id: string; kind: T.GraphKind } | null>(null);
+  const [removingRoot, setRemovingRoot] = useState<string | null>(null);
+  const [deleteDotAtlas, setDeleteDotAtlas] = useState(true);
+  const selection = useRef(0);
+
+  const fail = useCallback((e: unknown) => setError(errMsg(e)), []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("theme", theme);
+  }, [theme]);
+
+  useEffect(() => { api.recentProjects().then(setRecent).catch(fail); }, []);
+
+  const open = async (r?: string | null) => {
+    try {
+      const path = r ?? (await api.pickRoot());
+      if (!path) return;
+      selection.current += 1;
+      setError(null); setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
+      setRoot(await api.openProject(path));
+      setStatus(await api.status());
+      api.recentProjects().then(setRecent).catch(fail);
+    } catch (e) { fail(e); }
+  };
+  const close = async () => {
+    try {
+      await api.closeProject();
+      selection.current += 1;
+      setRemovingRoot(null);
+      setRoot(null); setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+    }
+    catch (e) { fail(e); }
+  };
+  const removeRepo = async (targetRoot: string) => {
+    try {
+      const res = await api.removeProject(targetRoot, deleteDotAtlas);
+      setRemovingRoot(null);
+      if (res.closed_active || root === targetRoot) {
+        selection.current += 1;
+        setRoot(null); setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+      }
+      setRecent(await api.recentProjects());
+    } catch (e) { fail(e); }
+  };
+
+  // Poll status while a project is open (faster while indexing).
+  const phase = status?.phase;
+  useEffect(() => {
+    if (!root) return;
+    const busy = phase === "scanning" || phase === "indexing";
+    let active = true;
+    const poll = async () => {
+      try {
+        const next = await api.status();
+        if (!active) return;
+        setStatus(next);
+        if (next.phase === "ready") {
+          const nextOverview = await api.overview();
+          if (active) setOverview((current) => current?.revision === nextOverview.revision ? current : nextOverview);
+        }
+      } catch (e) { if (active) fail(e); }
+    };
+    void poll();
+    const t = setInterval(poll, busy ? 400 : 1600);
+    return () => { active = false; clearInterval(t); };
+  }, [root, phase, fail]);
+
+  const select = useCallback(async (n: T.GraphNode) => {
+    const request = ++selection.current;
+    setSel(n);
+    setRelationship(null);
+    setSource(null);
+    if (n.kind === "module") return;
+    try {
+      const next = await api.source(n.span.path, n.span.start_line, n.kind === "file" ? undefined : n.span.end_line);
+      if (request === selection.current) setSource(next);
+    } catch (e) { if (request === selection.current) fail(e); }
+  }, [fail]);
+
+  const selectEdge = useCallback(async (edge: T.GraphEdge) => {
+    const request = ++selection.current;
+    setSel(null); setSource(null); setRelationship(edge);
+    const { path, start_line, end_line } = edge.evidence;
+    try {
+      const next = await api.source(path, Math.max(1, start_line - 2), end_line + 3);
+      if (request === selection.current) setSource(next);
+    } catch (e) { if (request === selection.current) fail(e); }
+  }, [fail]);
+
+  const pct = status && status.total > 0 ? Math.min(100, (status.current / status.total) * 100) : 0;
+  const busy = phase === "scanning" || phase === "indexing";
+
+  return (
+    <div className="app">
+      <aside className="side">
+        <div className="brand"><span className="logo" aria-hidden="true" />CodeAtlas</div>
+        {!root ? (
+          <section>
+            <button className="primary wide" onClick={() => open()}>Open project…</button>
+            <form className="project-path" onSubmit={(event) => {
+              event.preventDefault();
+              if (typedPath.trim()) void open(typedPath.trim());
+            }}>
+              <input aria-label="Project folder path" placeholder="Or paste a folder path" value={typedPath}
+                onChange={(event) => setTypedPath(event.target.value)} />
+              <button type="submit" disabled={!typedPath.trim()} aria-label="Open path">→</button>
+            </form>
+            <h4>Recent</h4>
+            {recent.length === 0 && <p className="muted">No recent projects.</p>}
+            {recent.map((r) => (
+              <div key={r.root}>
+                <div className="recent-row">
+                  <button className="recent" onClick={() => open(r.root)} title={r.root}>
+                    <b>{r.name}</b><span>{r.root}</span>
+                  </button>
+                  <button className="recent-del" title="Remove from CodeAtlas" aria-label={`Remove ${r.name}`}
+                    onClick={() => setRemovingRoot(removingRoot === r.root ? null : r.root)}>×</button>
+                </div>
+                {removingRoot === r.root && (
+                  <div className="confirm-box">
+                    <b>Remove {r.name} from Atlas?</b>
+                    <label>
+                      <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
+                      Delete .codeatlas folder in repo
+                    </label>
+                    <div className="row">
+                      <button className="danger" onClick={() => void removeRepo(r.root)}>Remove</button>
+                      <button onClick={() => setRemovingRoot(null)}>Cancel</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </section>
+        ) : (
+          <section>
+            <div className="proj" title={root}><b>{overview?.name ?? root.split(/[\\/]/).pop()}</b><span>{root}</span></div>
+            <div className="row">
+              {busy
+                ? <button onClick={() => api.cancelIndex().catch(fail)}>Cancel</button>
+                : <button className="primary" onClick={() => api.startIndex().then(() => api.status().then(setStatus)).catch(fail)}>
+                    {phase === "ready" ? "Update" : "Index"}
+                  </button>}
+              <button onClick={close}>Close</button>
+              <button className="recent-del" title="Remove repository from CodeAtlas"
+                onClick={() => setRemovingRoot(removingRoot === root ? null : root)}>Remove</button>
+            </div>
+            {removingRoot === root && (
+              <div className="confirm-box">
+                <b>Stop watching &amp; remove repository?</b>
+                <label>
+                  <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
+                  Delete .codeatlas folder in repo
+                </label>
+                <div className="row">
+                  <button className="danger" onClick={() => void removeRepo(root)}>Remove</button>
+                  <button onClick={() => setRemovingRoot(null)}>Cancel</button>
+                </div>
+              </div>
+            )}
+            <div className={`status ${phase}`}>
+              <div className="srow"><span className="dot" />{phase}<em>{busy ? `${status!.current}/${status!.total}` : ""}</em></div>
+              {busy && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}
+              {status?.message && <p className="muted">{status.message}</p>}
+            </div>
+            <label className="switch">
+              <input type="checkbox" checked={status?.auto_update ?? false}
+                onChange={(e) => api.setAutoUpdate(e.target.checked).then(() => api.status().then(setStatus)).catch(fail)} />
+              Auto-update on changes
+            </label>
+            {overview && <Stats o={overview} />}
+            <GuideInstaller onError={fail} />
+          </section>
+        )}
+        <div className="grow" />
+        <div className="row app-actions">
+          <button className="ghost" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            {theme === "dark" ? "☀ Light" : "☾ Dark"} theme
+          </button>
+          <button className="ghost" onClick={() => api.quit().catch(fail)}>Quit</button>
+        </div>
+      </aside>
+
+      <main className="main">
+        {error && <div className="error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
+        {!root ? (
+          <div className="empty"><h2>Explore your codebase as a graph</h2><p>Open a project folder to index symbols, dependencies and calls — all locally.</p></div>
+        ) : (
+          <>
+            <nav className="tabs">{TABS.map((t) => <button key={t} className={t === tab ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</nav>
+            {phase !== "ready" && !busy && !overview && <div className="notice">Index the project to explore its graph.</div>}
+            <div className="content">
+              <div className="panel">
+                {tab === "graph" && <GraphTab ready={phase === "ready" || overview !== null} overview={overview} dark={theme === "dark"} focus={focus} onSelect={select} onEdge={selectEdge} onError={fail} />}
+                {tab === "search" && <SearchTab onPick={select} onError={fail} />}
+                {tab === "context" && <ContextTab onError={fail} onPick={select} />}
+                {tab === "changes" && <ChangesTab key={overview?.revision} onError={fail} />}
+                {tab === "metrics" && <MetricsTab key={overview?.revision} onError={fail} />}
+              </div>
+              {(sel || relationship || source) && (
+                <aside className="detail">
+                  <button className="x" onClick={() => { selection.current += 1; setSel(null); setRelationship(null); setSource(null); }} aria-label="Close inspector">×</button>
+                  {sel && <><h3>{sel.name}</h3>
+                    <p className="muted">{sel.kind} · {sel.language}<br />{sel.span.path}:{sel.span.start_line}-{sel.span.end_line}</p>
+                    <div className="row">
+                      {(["calls", "impact", "tests"] as const).map((kind) => <button key={kind} onClick={() => {
+                        setFocus({ id: sel.id, kind });
+                        setTab("graph");
+                      }}>{kind}</button>)}
+                    </div></>}
+                  {relationship && <><h3>{relationship.kind}</h3><p>{relationship.reason}</p>
+                    <p className="muted">{relationship.confidence} · {relationship.evidence.path}:{relationship.evidence.start_line}</p></>}
+                  {source?.stale && <div className="notice">Source changed since last index.</div>}
+                  {source && <pre className="code"><code>{source.text.split("\n").map((l, i) =>
+                    <span className="code-line" key={i}><span className="ln">{source.start_line + i}</span>{highlight(l, source.language)}</span>)}</code></pre>}
+                </aside>
+              )}
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Stats({ o }: { o: T.Overview }) {
+  const langs = Object.entries(o.languages).sort((a, b) => b[1] - a[1]);
+  const total = langs.reduce((s, [, n]) => s + n, 0) || 1;
+  return (
+    <div className="stats">
+      <div className="grid">
+        {([["Files", o.files], ["Symbols", o.symbols], ["Edges", o.edges], ["Unresolved", o.unresolved]] as const)
+          .map(([k, v]) => <div key={k}><b>{v.toLocaleString()}</b><span>{k}</span></div>)}
+      </div>
+      <p className="muted">rev {o.revision} · {date(o.indexed_at)}</p>
+      <h4>Languages</h4>
+      {langs.map(([l, n]) => (
+        <div className="lang" key={l}><span>{l}</span><div className="bar"><i style={{ width: `${(n / total) * 100}%` }} /></div><em>{n}</em></div>
+      ))}
+      {Object.keys(o.coverage).length > 0 && <>
+        <h4>Coverage</h4>
+        {Object.entries(o.coverage).map(([k, v]) => <div className="lang" key={k}><span>{k}</span><em>{v} relations</em></div>)}
+      </>}
+      {!!o.dependency_cycles?.length && <details className="finding">
+        <summary>{o.dependency_cycles.length} import cycles</summary>
+        <ul>{o.dependency_cycles.map((files) => <li key={files.join("/")}>{files.join(", ")}</li>)}</ul>
+      </details>}
+      {!!o.possibly_unreferenced_symbols?.length && <details className="finding">
+        <summary>{o.possibly_unreferenced_symbols.length} possibly unreferenced</summary>
+        <ul>{o.possibly_unreferenced_symbols.map((name) => <li key={name}>{name.replace(/^symbol:/, "")}</li>)}</ul>
+      </details>}
+    </div>
+  );
+}
+
+function GuideInstaller({ onError }: { onError: (e: unknown) => void }) {
+  const [target, setTarget] = useState("agents");
+  const [res, setRes] = useState<T.GuideResult | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const copyMcp = async (format: "json" | "toml") => {
+    try {
+      const cfg = await api.mcpConfig();
+      await navigator.clipboard.writeText(format === "json" ? cfg.json : cfg.toml);
+      setCopied(format === "json" ? "Copied JSON (AGY / Claude)" : "Copied TOML (Codex)");
+      setTimeout(() => setCopied(null), 2500);
+    } catch (e) { onError(e); }
+  };
+  return (
+    <div className="guide">
+      <h4>Agent guide &amp; MCP</h4>
+      <div className="row">
+        <select aria-label="Instruction file" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
+          <option value="agents">AGENTS.md</option><option value="claude">CLAUDE.md</option>
+        </select>
+        <button onClick={() => setConfirm(true)}>Add block</button>
+      </div>
+      {confirm && <div className="guide-confirm">
+        <p className="muted">Append CodeAtlas instructions to {target.toUpperCase()}.md?</p>
+        <button className="primary" onClick={() => {
+          api.installGuide(target).then(setRes).catch(onError).finally(() => setConfirm(false));
+        }}>Confirm</button> <button onClick={() => setConfirm(false)}>Cancel</button>
+      </div>}
+      {res && <p className="muted">{res.updated ? "Updated" : "Unchanged"}: {res.path}</p>}
+      <div className="row">
+        <button onClick={() => void copyMcp("json")} title="Copy MCP config for Antigravity or Claude Code">Copy MCP JSON</button>
+        <button onClick={() => void copyMcp("toml")} title="Copy MCP config for Codex">Copy Codex TOML</button>
+      </div>
+      {copied && <p className="muted">{copied}</p>}
+    </div>
+  );
+}
+
+function GraphTab({ ready, overview, dark, focus, onSelect, onEdge, onError }: {
+  ready: boolean; overview: T.Overview | null; dark: boolean;
+  focus: { id: string; kind: T.GraphKind } | null;
+  onSelect: (n: T.GraphNode) => void; onEdge: (e: T.GraphEdge) => void; onError: (e: unknown) => void;
+}) {
+  const [req, setReq] = useState<T.GraphRequest>({
+    kind: focus?.kind ?? "architecture", center: focus?.id, depth: 1, limit: 180,
+  });
+  const [filter, setFilter] = useState("");
+  const [data, setData] = useState<T.GraphData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const langs = useMemo(() => Object.keys(overview?.languages ?? {}), [overview]);
+  const set = (p: Partial<T.GraphRequest>) => setReq((r) => ({ ...r, ...p }));
+  useEffect(() => {
+    if (focus) setReq((current) => ({ ...current, kind: focus.kind, center: focus.id }));
+  }, [focus]);
+
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    setLoading(true);
+    api.graph(req).then((graph) => { if (active) setData(graph); })
+      .catch((e) => { if (active) onError(e); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [ready, req, overview?.revision, onError]);
+
+  return (
+    <div className="graphtab">
+      <div className="toolbar">
+        <select aria-label="Graph view" value={req.kind} onChange={(e) => set({ kind: e.target.value as T.GraphKind })}>
+          {KINDS.map((k) => <option key={k}>{k}</option>)}
+        </select>
+        <select aria-label="Language" value={req.language ?? ""} onChange={(e) => set({ language: e.target.value || undefined })}>
+          <option value="">all languages</option>{langs.map((l) => <option key={l}>{l}</option>)}
+        </select>
+        <select aria-label="Evidence level" value={req.confidence ?? ""} onChange={(e) => set({ confidence: (e.target.value || undefined) as T.Confidence | undefined })}>
+          <option value="">Any confidence</option><option value="explicit">Explicit</option>
+          <option value="resolved">Resolved</option><option value="inferred">Inferred</option>
+        </select>
+        <select aria-label="Group nodes" value={req.group ?? ""} onChange={(e) => set({ group: e.target.value || undefined })}>
+          <option value="">No groups</option><option value="module">By module</option>
+          <option value="directory">By directory</option><option value="language">By language</option>
+        </select>
+        <label>Depth <input type="number" min={1} max={4} value={req.depth ?? 1} onChange={(e) => set({ depth: +e.target.value })} /></label>
+        <label>Limit <input type="number" min={10} max={500} step={10} value={req.limit ?? 180} onChange={(e) => set({ limit: +e.target.value })} /></label>
+        <input className="grow" aria-label="Graph search" placeholder="Find in graph…" value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && set({ query: filter.trim() || undefined, center: undefined })} />
+        {req.center && <button onClick={() => set({ center: undefined })}>Clear focus</button>}
+      </div>
+      <div className="graphwrap">
+        {loading && <div className="overlay">Loading…</div>}
+        {data && data.nodes.length === 0 && !loading && <div className="overlay">No nodes for this view.</div>}
+        <Suspense fallback={<div className="overlay">Loading graph…</div>}>
+          <GraphView data={data} dark={dark} onSelect={onSelect} onExpand={(n) => set({ center: n.id })} onEdge={onEdge} />
+        </Suspense>
+        {data && <div className="legend">
+          {data.nodes.length} nodes · {data.edges.length} edges
+          {data.unresolved.length > 0 && <details>
+            <summary>{data.unresolved.length} unresolved</summary>
+            <ul>{data.unresolved.slice(0, 15).map((entry, index) => <li key={index}>
+              {entry.query} · {entry.evidence.path}:{entry.evidence.start_line}
+            </li>)}</ul>
+          </details>}
+          {data.truncated && <b> · truncated</b>}
+          <span className="muted"> — click: source, double-click: focus</span>
+        </div>}
+      </div>
+    </div>
+  );
+}
+
+function SearchTab({ onPick, onError }: { onPick: (n: T.GraphNode) => void; onError: (e: unknown) => void }) {
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<T.SearchHit[] | null>(null);
+  const go = () => q.trim() && api.search(q.trim()).then(setHits).catch(onError);
+  return (
+    <div className="scroll">
+      <div className="toolbar"><input className="grow" autoFocus placeholder="Search symbols and files…" value={q}
+        onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} /><button className="primary" onClick={go}>Search</button></div>
+      {hits?.length === 0 && <p className="muted pad">No results.</p>}
+      {hits?.map((h) => (
+        <button key={h.node.id} className="hit" onClick={() => onPick({ ...h.node, span: h.evidence })}>
+          <b>{h.node.name}</b><span className="tag">{h.node.kind}</span><span className="muted">{h.evidence.path}:{h.evidence.start_line}</span>
+          <code>{h.snippet}</code><em>{h.reason}</em>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ContextTab({ onError, onPick }: { onError: (e: unknown) => void; onPick: (node: T.GraphNode) => void }) {
+  const [q, setQ] = useState("");
+  const [max, setMax] = useState(1200);
+  const [res, setRes] = useState<T.ContextResult | null>(null);
+  const go = () => q.trim() && api.context(q.trim(), max).then(setRes).catch(onError);
+  return (
+    <div className="scroll">
+      <div className="toolbar">
+        <input className="grow" placeholder="Describe the task or symptom (any language)…" value={q}
+          onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
+        <label>BPE budget <input type="number" min={250} step={250} value={max} onChange={(e) => setMax(+e.target.value)} /></label>
+        <button className="primary" onClick={go}>Build</button>
+        {res?.acf && <button onClick={() => navigator.clipboard.writeText(res.acf!).catch(onError)}>Copy ACF</button>}
+        {res && <button onClick={() => navigator.clipboard.writeText(JSON.stringify(res, null, 2)).catch(onError)}>Copy JSON</button>}
+      </div>
+      {res && <div className="pad">
+        {res.stale && <div className="notice">Index is stale; results may be outdated.</div>}
+        <p className="muted">{res.estimated_tokens}/{res.max_tokens} BPE tokens ({res.level ?? "L2"} ACF) · {res.hits.length} targets · rev {res.revision} · {date(res.indexed_at)}</p>
+        {res.acf && <details open><summary><b>Compact Agent Payload (ACF)</b></summary><pre className="code"><code>{res.acf}</code></pre></details>}
+        {res.hits.map((hit) => <button key={hit.node.id} className="hit" onClick={() => onPick({ ...hit.node, span: hit.evidence })}>
+          <b>{hit.node.name}</b><span className="tag">{hit.evidence.path}:{hit.evidence.start_line}</span>
+          <code>{hit.snippet}</code><em>{hit.reason}</em>
+        </button>)}
+      </div>}
+    </div>
+  );
+}
+
+function ChangesTab({ onError }: { onError: (e: unknown) => void }) {
+  const [rows, setRows] = useState<T.ChangeEntry[] | null>(null);
+  useEffect(() => { api.changes(50).then(setRows).catch(onError); }, [onError]);
+  if (!rows) return <p className="muted pad">Loading…</p>;
+  if (!rows.length) return <p className="muted pad">No recorded changes.</p>;
+  return (
+    <div className="scroll"><table className="tbl"><thead><tr><th>Revision</th><th>Indexed</th><th>Added</th><th>Modified</th><th>Removed</th></tr></thead>
+      <tbody>{rows.map((r) => <tr key={r.revision}><td><details>
+        <summary>{r.revision}</summary>
+        {Object.entries(r.paths).map(([action, paths]) => <div key={action}><b>{action}</b><ul>{paths.map((path) => <li key={path}>{path}</li>)}</ul></div>)}
+        {Object.entries(r.architecture ?? {}).map(([action, edges]) => <div key={"architecture:" + action}>
+          <b>Architecture · {action}</b><ul>{edges.map((edge) => <li key={edge}>{edge}</li>)}</ul>
+        </div>)}
+      </details></td><td>{date(r.indexed_at)}</td>
+        <td className="add">+{r.added}</td><td className="mod">~{r.modified}</td><td className="rem">−{r.removed}</td></tr>)}</tbody></table></div>
+  );
+}
+
+function MetricsTab({ onError }: { onError: (e: unknown) => void }) {
+  const [m, setM] = useState<T.Metrics | null>(null);
+  useEffect(() => { api.metrics().then(setM).catch(onError); }, [onError]);
+  if (!m) return <p className="muted pad">Loading…</p>;
+  const sum = m.benchmark?.summary;
+  const savedTokens = sum ? Math.max(0, sum.total_rg_bpe_tokens - sum.total_atlas_bpe_tokens) : null;
+  return (
+    <div className="scroll pad">
+      <div className="metric-grid">
+        <div><small>Full-source BPE estimate</small><strong>{m.estimated_full_source_tokens.toLocaleString()}</strong></div>
+        <div><small>Last index duration</small><strong>{m.latest?.duration_ms.toLocaleString() ?? "—"} ms</strong></div>
+        <div><small>Semantic ONNX vectors</small><strong>{m.semantic_enabled ? (m.symbol_vectors ?? 0).toLocaleString() : "Disabled"}</strong></div>
+        <div><small>Project memory items</small><strong>{(m.memory_entries ?? 0).toLocaleString()}</strong></div>
+      </div>
+      {sum && (
+        <>
+          <h4>Token Savings Calculator (BPE Measured)</h4>
+          <div className="metric-grid" style={{ marginTop: 8 }}>
+            <div><small>Savings vs rg baseline</small><strong className="add">{sum.retrieval_token_savings_pct}%</strong></div>
+            <div><small>Tokens saved</small><strong className="add">{savedTokens?.toLocaleString()}</strong></div>
+            <div><small>With CodeAtlas (ACF)</small><strong>{sum.total_atlas_bpe_tokens.toLocaleString()} tok · {sum.atlas_path_recall} recall</strong></div>
+            <div><small>Without CodeAtlas (rg)</small><strong>{sum.total_rg_bpe_tokens.toLocaleString()} tok · {sum.rg_path_recall} recall</strong></div>
+          </div>
+        </>
+      )}
+      <h4>Benchmark Cases</h4>
+      {m.benchmark ? <table className="tbl"><thead><tr><th>Task</th><th>Paths found</th><th>BPE tokens (ACF vs rg)</th><th>Time</th></tr></thead>
+        <tbody>{m.benchmark.cases.map((test) => <tr key={test.query}><td>{test.query}</td>
+          <td>{test.codeatlas.path_hits}/{test.expected_path_count} · rg {test.ripgrep.path_hits}/{test.expected_path_count}</td>
+          <td>{test.codeatlas.estimated_context_tokens.toLocaleString()} · rg {test.ripgrep.estimated_context_tokens.toLocaleString()}</td>
+          <td>{Math.round(test.codeatlas.milliseconds)} ms · rg {Math.round(test.ripgrep.milliseconds)} ms</td></tr>)}</tbody></table>
+        : <p className="muted">Run `codeatlas benchmark --cases cases.json` to measure recall and BPE token savings.</p>}
+    </div>
+  );
+}
+
+function highlight(line: string, language: string) {
+  if (["markdown", "text", "plaintext"].includes(language.toLowerCase())) return line;
+  const parts = line.split(/(\/\/.*|# .+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:import|export|from|def|fn|func|function|class|struct|enum|interface|impl|pub|let|const|var|val|return|if|elif|else|match|switch|async|await|new|use|using|package|type|for|while|in|yield|null|None|true|false|SELECT|FROM|WHERE|CREATE|ALTER|TABLE)\b|\b\d+(?:\.\d+)?\b)/g);
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return part;
+    const kind = /^(\/\/|# )/.test(part) ? "comment" : /^["']/.test(part) ? "string" : /^\d/.test(part) ? "number" : "keyword";
+    return <span key={index} className={"syntax-" + kind}>{part}</span>;
+  });
+}

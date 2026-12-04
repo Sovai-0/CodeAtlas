@@ -1,9 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const SCHEMA_VERSION: u32 = 1;
-pub const GRAPH_KINDS: [&str; 8] = ["files", "dependencies", "calls", "architecture",
-    "dataflow", "api", "impact", "tests"];
+pub const SCHEMA_VERSION: u32 = 2;
+pub const GRAPH_KINDS: [&str; 8] = [
+    "files",
+    "dependencies",
+    "calls",
+    "architecture",
+    "dataflow",
+    "api",
+    "impact",
+    "tests",
+];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Span {
