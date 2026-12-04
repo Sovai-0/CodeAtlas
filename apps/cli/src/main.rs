@@ -17,8 +17,10 @@ use std::{
     about = "Local AI Context Operating System for coding agents"
 )]
 struct Args {
-    #[arg(long, global = true, default_value = ".")]
-    project: PathBuf,
+    /// Project directory (defaults to the current directory). For `serve`, omit it to
+    /// auto-detect the indexed workspace per chat.
+    #[arg(long, global = true)]
+    project: Option<PathBuf>,
     /// Output format: "json" (compact JSON) or "acf" (Atlas Compact Format text) or "pretty"
     #[arg(long, global = true, default_value = "json")]
     format: String,
@@ -154,12 +156,20 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let root = atlas_core::project_root(&args.project)?;
+    if matches!(args.command, Command::Serve) {
+        let explicit = args
+            .project
+            .as_deref()
+            .map(atlas_core::project_root)
+            .transpose()?;
+        return mcp::serve(explicit).await;
+    }
+    let root = atlas_core::project_root(args.project.as_deref().unwrap_or(Path::new(".")))?;
     let fmt = args.format.trim().to_ascii_lowercase();
     let want_acf = fmt == "acf" || fmt == "text";
 
     let output = match args.command {
-        Command::Serve => return mcp::serve(root).await,
+        Command::Serve => unreachable!("handled above"),
         Command::Index { rebuild } => serde_json::to_value(refresh(&root, rebuild, true)?)?,
         Command::Update => serde_json::to_value(refresh(&root, false, true)?)?,
         Command::Export => atlas_core::export_jsonl(&root)?,

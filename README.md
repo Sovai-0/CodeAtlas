@@ -1,4 +1,4 @@
-# CodeAtlas v0.2.1 — AI Context Operating System
+# CodeAtlas v0.2.2 — AI Context Operating System
 
 CodeAtlas is a local context, memory, and multi-agent coordination layer for **Codex, Antigravity, and Claude Code**. The desktop app, CLI, and MCP server share one Rust engine, SQLite v2 index, real `o200k_base` BPE token budgeter, and bundled offline multilingual ONNX semantic model (`multilingual-e5-small` INT8) — zero API keys or cloud calls required.
 
@@ -23,12 +23,13 @@ codeatlas --project /path/to/repo --format acf flow refreshAccessToken
 codeatlas --project /path/to/repo --format acf delta --session codex-1
 ```
 
-### Codex (`config.toml`)
+### Codex (`~/.codex/config.toml`, one global entry)
 ```toml
 [mcp_servers.codeatlas]
-command = '/path/to/CodeAtlas\target\release\codeatlas.exe'
-args = ['serve', '--project', '/path/to/repo']
+command = 'C:\Users\<you>\AppData\Local\CodeAtlas\codeatlas.exe'
+args = ['serve']
 ```
+Without `--project` the server auto-detects the indexed workspace per chat (working directory → `project` tool argument → MCP roots). In folders without `.codeatlas/index.db` it tells the agent not to use CodeAtlas and never creates an index.
 
 ### Antigravity / Claude Code (`mcp_config.json`)
 ```json

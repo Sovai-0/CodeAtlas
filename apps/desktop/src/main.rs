@@ -467,10 +467,11 @@ fn mcp_config_snippet(workspace: State<'_, Workspace>) -> AppResult<Value> {
     }))
     .unwrap_or_default();
 
+    // Codex: one global entry without --project; the server auto-detects the indexed
+    // workspace per chat and stays silent in folders without `.codeatlas/index.db`.
     let toml_snippet = format!(
-        "[mcp_servers.codeatlas]\ncommand = '{}'\nargs = ['serve', '--project', '{}']\n",
+        "[mcp_servers.codeatlas]\ncommand = '{}'\nargs = ['serve']\n",
         cli_str.replace('\'', "''"),
-        root.replace('\'', "''")
     );
 
     Ok(json!({

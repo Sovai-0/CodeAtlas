@@ -11,7 +11,7 @@ mod query;
 pub mod semantic;
 
 pub use budget::{count_tokens, ContextLevel};
-pub use exports::{export_jsonl, install_agent_guide, write_benchmark};
+pub use exports::{export_jsonl, install_agent_guide, write_benchmark, GUIDE};
 pub use index::{update, Change, Config, IndexJob, Progress, SymbolChanges};
 pub use query::{
     benchmark, build_context_pack, changes, context, get_node, graph, inspect_flow, metrics,

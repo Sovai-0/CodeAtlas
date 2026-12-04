@@ -2,23 +2,31 @@ use crate::{explain, progress_refresh, symbol};
 use anyhow::Result;
 use atlas_core::{delta, format, handoff, memory, ContextLevel, Relation};
 use rmcp::{
-    handler::server::wrapper::Parameters, schemars, service::RequestContext, tool, tool_handler,
-    tool_router, transport::stdio, ErrorData, RoleServer, ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    model::{Implementation, ServerCapabilities, ServerConfig},
+    schemars,
+    service::RequestContext,
+    tool, tool_handler, tool_router,
+    transport::stdio,
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
 };
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
+    time::Duration,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ContextArgs {
     /// Task description, bug symptom (any language), symbol, or path.
     query: String,
+    /// Absolute workspace root. Pass it on the first call when the server has no workspace.
+    project: Option<String>,
     /// Detail level: L0 (map), L1 (targets), L2 (targets+graph, default), L3 (+code slices), L4 (full).
     level: Option<String>,
     /// BPE token budget (defaults to level target, e.g. 1200 for L2).
@@ -37,6 +45,8 @@ struct ContextArgs {
 struct InspectArgs {
     /// Stable node ID, symbol name, route, or project-relative file path.
     target: String,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     /// Mode: "impact" (default), "flow", "symbol", "callers", "callees", "deps", "tests", or "module".
     mode: Option<String>,
     depth: Option<usize>,
@@ -48,6 +58,8 @@ struct InspectArgs {
 struct SearchArgs {
     /// Symbol name, natural-language query, or code phrase.
     query: String,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     /// Search mode: "all" (hybrid RRF, default), "symbol", or "semantic".
     mode: Option<String>,
     limit: Option<usize>,
@@ -60,6 +72,8 @@ struct DeltaArgs {
     since_rev: Option<u64>,
     /// Session ID to check last delivered revision watermark.
     session_id: Option<String>,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     format: Option<String>,
 }
 
@@ -67,6 +81,8 @@ struct DeltaArgs {
 struct MemoryArgs {
     /// Action: "search", "record", "list", or "archive".
     action: String,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     /// Memory kind (for record): "decision", "solved_bug", "known_issue", or "convention".
     kind: Option<String>,
     query: Option<String>,
@@ -85,6 +101,8 @@ struct MemoryArgs {
 struct HandoffArgs {
     /// Action: "create", "get", "claim", "complete", or "list".
     action: String,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     task_id: Option<String>,
     title: Option<String>,
     role: Option<String>,
@@ -102,17 +120,141 @@ struct HandoffArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RefreshArgs {
     rebuild: Option<bool>,
+    /// Absolute workspace root (only needed if the server has no workspace yet).
+    project: Option<String>,
     format: Option<String>,
 }
 
+/// MCP server state. The workspace is resolved lazily so one global config entry
+/// (`codeatlas serve` without `--project`) serves every project:
+/// explicit `--project` > `project` tool argument > index found from the working
+/// directory > client MCP roots. Folders without `.codeatlas/index.db` are never indexed.
 #[derive(Clone)]
 struct Atlas {
-    root: PathBuf,
+    explicit: Option<PathBuf>,
+    startup: Option<PathBuf>,
+    cached: Arc<Mutex<Option<PathBuf>>>,
 }
 
-pub async fn serve(root: PathBuf) -> Result<()> {
-    Atlas { root }.serve(stdio()).await?.waiting().await?;
+pub async fn serve(explicit: Option<PathBuf>) -> Result<()> {
+    let cwd = std::env::current_dir().ok();
+    let startup = if explicit.is_some() {
+        None
+    } else {
+        cwd.as_deref().and_then(find_index_root)
+    };
+    eprintln!(
+        "codeatlas serve {}: cwd={} project={}",
+        env!("CARGO_PKG_VERSION"),
+        cwd.as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        explicit
+            .as_deref()
+            .or(startup.as_deref())
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<auto: none indexed>".into()),
+    );
+    Atlas {
+        explicit,
+        startup,
+        cached: Arc::new(Mutex::new(None)),
+    }
+    .serve(stdio())
+    .await?
+    .waiting()
+    .await?;
     Ok(())
+}
+
+/// Walks up from `start` to the nearest directory that already has a CodeAtlas index.
+fn find_index_root(start: &Path) -> Option<PathBuf> {
+    let start = atlas_core::project_root(start).ok()?;
+    start
+        .ancestors()
+        .find(|dir| atlas_core::has_index(dir))
+        .map(Path::to_path_buf)
+}
+
+fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let mut path = String::from_utf8(out).ok()?;
+    if cfg!(windows) && path.len() >= 3 && path.starts_with('/') && path.as_bytes()[2] == b':' {
+        path.remove(0);
+    }
+    Some(PathBuf::from(path))
+}
+
+const NOT_INDEXED: &str = "CodeAtlas: this workspace is not indexed, so do not use codeatlas tools in this chat. If its AGENTS.md has a CodeAtlas section, retry once with project=\"<absolute workspace root>\".";
+
+impl Atlas {
+    #[allow(deprecated)] // MCP roots (SEP-2577 deprecated) remain a useful fallback for older clients.
+    async fn root(
+        &self,
+        project: Option<&str>,
+        context: &RequestContext<RoleServer>,
+    ) -> std::result::Result<PathBuf, ErrorData> {
+        if let Some(arg) = project.map(str::trim).filter(|p| !p.is_empty()) {
+            let Some(found) = find_index_root(Path::new(arg)) else {
+                return Err(ErrorData::invalid_params(NOT_INDEXED, None));
+            };
+            *self.cached.lock().unwrap() = Some(found.clone());
+            return Ok(found);
+        }
+        if let Some(cached) = self.cached.lock().unwrap().clone() {
+            return Ok(cached);
+        }
+        if let Some(root) = self.explicit.clone().or_else(|| self.startup.clone()) {
+            return Ok(root);
+        }
+        let supports_roots = context
+            .peer
+            .peer_info()
+            .is_some_and(|info| info.capabilities.roots.is_some());
+        if supports_roots {
+            if let Ok(Ok(listed)) =
+                tokio::time::timeout(Duration::from_secs(3), context.peer.list_roots()).await
+            {
+                if let Some(found) = listed
+                    .roots
+                    .iter()
+                    .filter_map(|root| file_uri_to_path(&root.uri))
+                    .find_map(|path| find_index_root(&path))
+                {
+                    *self.cached.lock().unwrap() = Some(found.clone());
+                    return Ok(found);
+                }
+            }
+        }
+        Err(ErrorData::invalid_params(NOT_INDEXED, None))
+    }
+
+    fn instructions(&self) -> String {
+        match self.explicit.as_deref().or(self.startup.as_deref()) {
+            Some(root) if atlas_core::has_index(root) => format!(
+                "Indexed workspace: {} (no `project` argument needed).\n{}",
+                root.display(),
+                atlas_core::GUIDE
+            ),
+            Some(_) => "CodeAtlas: this workspace is not indexed. Do not call codeatlas tools.".into(),
+            None => "CodeAtlas works ONLY in indexed projects: call codeatlas tools only if the workspace AGENTS.md/CLAUDE.md contains a `## CodeAtlas` section, otherwise never call them. In indexed projects pass `project: \"<absolute workspace root>\"` in the first codeatlas call.".into(),
+        }
+    }
 }
 
 type ToolResult = std::result::Result<String, ErrorData>;
@@ -134,12 +276,17 @@ impl Atlas {
     #[tool(
         description = "Primary context tool: returns progressive L0-L4 task context (ranked file:line spans, symbol signatures, call/test graph, project memory, and session delta) within a strict BPE token budget"
     )]
-    fn atlas_context(&self, Parameters(args): Parameters<ContextArgs>) -> ToolResult {
+    async fn atlas_context(
+        &self,
+        Parameters(args): Parameters<ContextArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
         let level = ContextLevel::parse(args.level.as_deref());
         let budget = args.max_tokens.unwrap_or_else(|| level.default_budget());
         let scopes = args.scope_paths.unwrap_or_default();
         let pack = atlas_core::build_context_pack(
-            &self.root,
+            &root,
             &args.query,
             level,
             budget,
@@ -160,7 +307,12 @@ impl Atlas {
     #[tool(
         description = "Inspect a symbol, file, route, or module: trace feature execution flow (mode='flow'), change impact ('impact'), definition ('symbol'), callers, callees, deps, or tests"
     )]
-    fn atlas_inspect(&self, Parameters(args): Parameters<InspectArgs>) -> ToolResult {
+    async fn atlas_inspect(
+        &self,
+        Parameters(args): Parameters<InspectArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
         let mode = args
             .mode
             .as_deref()
@@ -171,7 +323,7 @@ impl Atlas {
 
         match mode.as_str() {
             "symbol" | "def" => {
-                let data = symbol(&self.root, &args.target).map_err(err_data)?;
+                let data = symbol(&root, &args.target).map_err(err_data)?;
                 if json_out {
                     text_ok(serde_json::to_string(&data).map_err(err_data)?)
                 } else {
@@ -197,13 +349,13 @@ impl Atlas {
                 }
             }
             "module" => {
-                let data = explain(&self.root, &args.target).map_err(err_data)?;
+                let data = explain(&root, &args.target).map_err(err_data)?;
                 if json_out {
                     text_ok(serde_json::to_string(&data).map_err(err_data)?)
                 } else {
                     let graph: atlas_contract::Graph =
                         serde_json::from_value(data["relationships"].clone()).map_err(err_data)?;
-                    let rev = atlas_core::changes(&self.root, 1)
+                    let rev = atlas_core::changes(&root, 1)
                         .ok()
                         .and_then(|mut c| c.pop())
                         .map_or(0, |c| c.revision);
@@ -217,7 +369,7 @@ impl Atlas {
             }
             "flow" | "trace" => {
                 let (rev, slice) = atlas_core::inspect_flow(
-                    &self.root,
+                    &root,
                     &args.target,
                     args.depth.unwrap_or(3),
                     args.limit.unwrap_or(30),
@@ -238,14 +390,14 @@ impl Atlas {
                     _ => (Relation::Impact, 2),
                 };
                 let graph = atlas_core::related(
-                    &self.root,
+                    &root,
                     &args.target,
                     rel,
                     args.depth.unwrap_or(default_depth),
                     args.limit.unwrap_or(28).min(80),
                 )
                 .map_err(err_data)?;
-                let rev = atlas_core::changes(&self.root, 1)
+                let rev = atlas_core::changes(&root, 1)
                     .ok()
                     .and_then(|mut c| c.pop())
                     .map_or(0, |c| c.revision);
@@ -261,12 +413,17 @@ impl Atlas {
     #[tool(
         description = "Fast hybrid RRF search across symbols, AST FTS5, and local multilingual embeddings without returning bloated snippets"
     )]
-    fn atlas_search(&self, Parameters(args): Parameters<SearchArgs>) -> ToolResult {
+    async fn atlas_search(
+        &self,
+        Parameters(args): Parameters<SearchArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
         let limit = args.limit.unwrap_or(12).clamp(1, 40);
         let mode = args.mode.as_deref().unwrap_or("all");
         let hits =
-            atlas_core::search_filtered(&self.root, &args.query, mode, limit).map_err(err_data)?;
-        let rev = atlas_core::changes(&self.root, 1)
+            atlas_core::search_filtered(&root, &args.query, mode, limit).map_err(err_data)?;
+        let rev = atlas_core::changes(&root, 1)
             .ok()
             .and_then(|mut c| c.pop())
             .map_or(0, |c| c.revision);
@@ -282,8 +439,13 @@ impl Atlas {
     #[tool(
         description = "Return only AST symbol, signature, architecture, and test changes since a revision or agent session watermark"
     )]
-    fn atlas_delta(&self, Parameters(args): Parameters<DeltaArgs>) -> ToolResult {
-        let report = delta::compute_delta(&self.root, args.since_rev, args.session_id.as_deref())
+    async fn atlas_delta(
+        &self,
+        Parameters(args): Parameters<DeltaArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
+        let report = delta::compute_delta(&root, args.since_rev, args.session_id.as_deref())
             .map_err(err_data)?;
         if wants_json(args.format.as_deref()) {
             text_ok(serde_json::to_string(&report).map_err(err_data)?)
@@ -295,13 +457,18 @@ impl Atlas {
     #[tool(
         description = "Read or record persistent project memory (decisions, solved_bugs, known_issues, conventions) with automatic symbol anchor staleness checks"
     )]
-    fn atlas_memory(&self, Parameters(args): Parameters<MemoryArgs>) -> ToolResult {
+    async fn atlas_memory(
+        &self,
+        Parameters(args): Parameters<MemoryArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
         let action = args.action.trim().to_ascii_lowercase();
         let json_out = wants_json(args.format.as_deref());
         match action.as_str() {
             "record" | "add" => {
                 let recorded = memory::record(
-                    &self.root,
+                    &root,
                     memory::RecordMemoryInput {
                         kind: args.kind.unwrap_or_else(|| "decision".into()),
                         title: args.title.unwrap_or_else(|| "Note".into()),
@@ -322,16 +489,15 @@ impl Atlas {
             }
             "archive" | "resolve" => {
                 let id = args.id.as_deref().unwrap_or("");
-                let updated =
-                    memory::update_status(&self.root, id, "archived").map_err(err_data)?;
+                let updated = memory::update_status(&root, id, "archived").map_err(err_data)?;
                 text_ok(format!("@atlas memory archived id={}\n", updated.id))
             }
             "search" => {
                 let q = args.query.unwrap_or_default();
                 let anchors = args.anchors.unwrap_or_default();
                 let hits =
-                    memory::search_memory(&self.root, None, &q, &anchors, 10).map_err(err_data)?;
-                let conv = memory::read_conventions(&self.root).ok();
+                    memory::search_memory(&root, None, &q, &anchors, 10).map_err(err_data)?;
+                let conv = memory::read_conventions(&root).ok();
                 if json_out {
                     text_ok(serde_json::to_string(&hits).map_err(err_data)?)
                 } else {
@@ -339,8 +505,8 @@ impl Atlas {
                 }
             }
             _ => {
-                let entries = memory::read_all_entries(&self.root).map_err(err_data)?;
-                let conv = memory::read_conventions(&self.root).ok();
+                let entries = memory::read_all_entries(&root).map_err(err_data)?;
+                let conv = memory::read_conventions(&root).ok();
                 if json_out {
                     text_ok(
                         serde_json::to_string(&json!({"conventions": conv, "entries": entries}))
@@ -356,13 +522,18 @@ impl Atlas {
     #[tool(
         description = "Coordinate tasks and pre-packaged scoped context across agents (Codex, Antigravity, Claude Code) with file lock tracking"
     )]
-    fn atlas_handoff(&self, Parameters(args): Parameters<HandoffArgs>) -> ToolResult {
+    async fn atlas_handoff(
+        &self,
+        Parameters(args): Parameters<HandoffArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> ToolResult {
+        let root = self.root(args.project.as_deref(), &context).await?;
         let action = args.action.trim().to_ascii_lowercase();
         let json_out = wants_json(args.format.as_deref());
         match action.as_str() {
             "create" => {
                 let task = handoff::create_task(
-                    &self.root,
+                    &root,
                     handoff::CreateTaskInput {
                         title: args.title.unwrap_or_else(|| "Subtask".into()),
                         role: args.role.unwrap_or_else(|| "worker".into()),
@@ -383,13 +554,9 @@ impl Atlas {
             }
             "claim" | "get" => {
                 let id = args.task_id.as_deref().unwrap_or("");
-                let (task, task_delta, conflicts) = handoff::claim_or_get_task(
-                    &self.root,
-                    id,
-                    args.agent.as_deref(),
-                    action == "claim",
-                )
-                .map_err(err_data)?;
+                let (task, task_delta, conflicts) =
+                    handoff::claim_or_get_task(&root, id, args.agent.as_deref(), action == "claim")
+                        .map_err(err_data)?;
                 if json_out {
                     text_ok(
                         serde_json::to_string(&json!({
@@ -410,7 +577,7 @@ impl Atlas {
             "complete" | "done" => {
                 let id = args.task_id.as_deref().unwrap_or("");
                 let res = handoff::complete_task(
-                    &self.root,
+                    &root,
                     id,
                     args.summary.as_deref().unwrap_or(""),
                     args.decision.as_deref(),
@@ -428,8 +595,8 @@ impl Atlas {
                 }
             }
             _ => {
-                let tasks = handoff::read_tasks(&self.root).map_err(err_data)?;
-                let locks = handoff::read_locks(&self.root).unwrap_or_default();
+                let tasks = handoff::read_tasks(&root).map_err(err_data)?;
+                let locks = handoff::read_locks(&root).unwrap_or_default();
                 if json_out {
                     text_ok(
                         serde_json::to_string(&json!({"tasks": tasks, "locks": locks}))
@@ -459,7 +626,7 @@ impl Atlas {
         Parameters(args): Parameters<RefreshArgs>,
         context: RequestContext<RoleServer>,
     ) -> ToolResult {
-        let root = self.root.clone();
+        let root = self.root(args.project.as_deref(), &context).await?;
         let rebuild = args.rebuild.unwrap_or(false);
         let json_out = wants_json(args.format.as_deref());
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -498,9 +665,11 @@ impl Atlas {
     }
 }
 
-#[tool_handler(
-    name = "codeatlas",
-    version = "0.2.1",
-    instructions = "1. Call `atlas_context` directly on turn 1 with concise domain identifiers/nouns (exact args: `{ query: string, level?: \"L0\"|\"L1\"|\"L2\"|\"L3\", max_tokens?: number, session_id?: string, scope_paths?: string[] }` — skip schema inspection). 2. Batch `atlas_inspect({ target: \"<symbol or path:symbol>\", mode?: \"impact\"|\"flow\"|\"callers\"|\"callees\"|\"deps\"|\"tests\"|\"symbol\", depth?: 2, limit?: 25 })` and `atlas_search({ query: \"<term>\", mode?: \"all\"|\"symbol\"|\"semantic\", limit?: 15 })` in parallel. 3. Read ONLY cited `path:start-end` spans instead of broad grep sweeps. 4. Record fixes/decisions via `atlas_memory` or delegate via `atlas_handoff`."
-)]
-impl ServerHandler for Atlas {}
+#[tool_handler]
+impl ServerHandler for Atlas {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("codeatlas", env!("CARGO_PKG_VERSION")))
+            .with_instructions(self.instructions())
+    }
+}

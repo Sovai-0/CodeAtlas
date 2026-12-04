@@ -201,6 +201,73 @@ def verify_branch_switch(binary, root):
     assert result["removed"] == 1 and result["paths"]["removed"] == ["alternate.py"], result
 
 
+def verify_auto_workspace(binary, root):
+    """Global `codeatlas serve` (no --project): silent in unindexed folders, auto-detects indexed ones."""
+
+    def session(cwd, calls):
+        with subprocess.Popen(
+            [binary, "serve"],
+            cwd=str(cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            text=True,
+        ) as server:
+            lines = queue.Queue()
+            threading.Thread(target=lambda: [lines.put(l) for l in server.stdout], daemon=True).start()
+
+            def rpc(method, params, request_id=None):
+                req = {"jsonrpc": "2.0", "method": method, "params": params}
+                if request_id is not None:
+                    req["id"] = request_id
+                server.stdin.write(json.dumps(req) + "\n")
+                server.stdin.flush()
+                while request_id is not None:
+                    response = json.loads(lines.get(timeout=30))
+                    if response.get("id") == request_id:
+                        return response
+
+            try:
+                hello = rpc(
+                    "initialize",
+                    {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "codeatlas-smoke-auto", "version": "2"},
+                    },
+                    1,
+                )["result"]
+                rpc("notifications/initialized", {})
+                results = [rpc("tools/call", {"name": n, "arguments": a}, 10 + i) for i, (n, a) in enumerate(calls)]
+                return hello.get("instructions", ""), results
+            finally:
+                server.stdin.close()
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.terminate()
+
+    with tempfile.TemporaryDirectory(prefix="codeatlas-unindexed-") as other:
+        other = Path(other)
+        (other / "main.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+        instructions, (miss, hit) = session(
+            other,
+            [
+                ("atlas_search", {"query": "hello"}),
+                ("atlas_search", {"query": "change_booking_status", "project": str(root)}),
+            ],
+        )
+        assert "ONLY in indexed projects" in instructions, instructions
+        assert "error" in miss and "not indexed" in miss["error"]["message"], miss
+        assert "booking.py" in hit["result"]["content"][0]["text"], hit
+        assert not (other / ".codeatlas").exists(), "unindexed folders must never get an index"
+
+    instructions, (auto,) = session(root, [("atlas_search", {"query": "change_booking_status"})])
+    assert "Indexed workspace:" in instructions, instructions
+    assert "booking.py" in auto["result"]["content"][0]["text"], auto
+
+
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="codeatlas-smoke-") as directory:
@@ -225,6 +292,7 @@ def main():
 
         mcp(binary, root)
         assert cli_json(binary, root, "overview")["revision"] == 2
+        verify_auto_workspace(binary, root)
         verify_branch_switch(binary, root)
     print("CLI and 7 v0.2 MCP tools passed the end-to-end protocol smoke test!")
 
