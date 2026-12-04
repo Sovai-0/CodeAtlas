@@ -21,6 +21,22 @@ fn conf_tag(c: Confidence) -> &'static str {
 /// dictionary file aliases (`F1`, `F2`) and compact 1-line signatures.
 pub fn render_context_acf(pack: &ContextPack) -> String {
     let mut out = String::with_capacity(1024);
+    if pack.repeat_unchanged {
+        out.push_str(&format!(
+            "@atlas project={} rev={} level={} stale=0 repeat=1\n",
+            pack.project, pack.revision, pack.level
+        ));
+        if pack.repeat_spans.is_empty() {
+            out.push_str("[unchanged] Same query & revision; no matching targets.\n");
+        } else {
+            out.push_str(&format!(
+                "[unchanged] Same query & revision; spans: {}\n",
+                pack.repeat_spans.join(", ")
+            ));
+        }
+        return out;
+    }
+
     out.push_str(&format!(
         "@atlas project={} rev={} level={} stale={}\n",
         pack.project,
@@ -91,22 +107,53 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         return out;
     }
 
-    // Build compact file alias table (F1, F2, ...) to avoid repeating long file paths
-    let mut file_aliases: BTreeMap<&str, String> = BTreeMap::new();
-    let mut file_order: Vec<(&str, &str)> = Vec::new();
+    // Build compact file alias table (F1, F2, ...) across focus items AND chain files
+    let mut file_aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_order: Vec<(String, String)> = Vec::new();
     for item in &pack.items {
-        let p = item.node.span.path.as_str();
+        let p = item.node.span.path.clone();
+        if !file_aliases.contains_key(&p) {
+            let alias = format!("F{}", file_aliases.len() + 1);
+            file_aliases.insert(p.clone(), alias);
+            file_order.push((p, item.node.language.clone()));
+        }
+    }
+    for (p, lang) in &pack.chain_files {
         if !file_aliases.contains_key(p) {
             let alias = format!("F{}", file_aliases.len() + 1);
-            file_aliases.insert(p, alias);
-            file_order.push((p, item.node.language.as_str()));
+            file_aliases.insert(p.clone(), alias);
+            file_order.push((p.clone(), lang.clone()));
         }
     }
 
     out.push_str("[files]\n");
     for (path, lang) in &file_order {
         let alias = &file_aliases[path];
-        out.push_str(&format!("{alias} {path} ({lang})\n"));
+        let stale_tag = if pack.stale_files.contains(path) {
+            " !stale"
+        } else {
+            ""
+        };
+        if pack.compact_coords_only || lang.is_empty() {
+            out.push_str(&format!("{alias} {path}{stale_tag}\n"));
+        } else {
+            out.push_str(&format!("{alias} {path} ({lang}{stale_tag})\n"));
+        }
+    }
+
+    if !pack.chain.is_empty() {
+        out.push_str("[chain]\n");
+        for raw_line in &pack.chain {
+            let mut rendered = raw_line.clone();
+            for (path, alias) in &file_aliases {
+                let needle = format!("{path}:");
+                if rendered.contains(&needle) {
+                    rendered = rendered.replace(&needle, &format!("{alias}:"));
+                }
+            }
+            out.push_str(&rendered);
+            out.push('\n');
+        }
     }
 
     out.push_str("[focus]\n");
@@ -115,6 +162,26 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         let f_alias = file_aliases
             .get(item.node.span.path.as_str())
             .map_or(item.node.span.path.as_str(), String::as_str);
+
+        if item.seen_unchanged {
+            out.push_str(&format!(
+                "{sym_alias} ={f_alias}:{}-{} {} [seen]\n",
+                item.node.span.start_line, item.node.span.end_line, item.node.name
+            ));
+            continue;
+        }
+
+        if pack.compact_coords_only {
+            out.push_str(&format!(
+                "{sym_alias} {f_alias}:{}-{} {}\n",
+                item.node.span.start_line, item.node.span.end_line, item.node.name
+            ));
+            for rel in &item.relations {
+                out.push_str(&format!("  {rel}\n"));
+            }
+            continue;
+        }
+
         let sig = item
             .node
             .metadata
@@ -126,15 +193,29 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
             } else {
                 format!("{} ", item.node.kind)
             };
+        let upd = if item.updated_since_seen {
+            " updated"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "{sym_alias} {f_alias}:{}-{} {kind_prefix}{sig} [{:.2} {}]\n",
+            "{sym_alias} {f_alias}:{}-{} {kind_prefix}{sig} [{:.2} {}{upd}]\n",
             item.node.span.start_line, item.node.span.end_line, item.score, item.match_source
         ));
-        if let Some(doc) = item.node.metadata.get("doc").filter(|d| !d.is_empty()) {
-            out.push_str(&format!("  # {doc}\n"));
+        if !pack.omit_docs {
+            if let Some(doc) = item.node.metadata.get("doc").filter(|d| !d.is_empty()) {
+                out.push_str(&format!("  # {doc}\n"));
+            }
         }
         for rel in &item.relations {
-            out.push_str(&format!("  {rel}\n"));
+            let mut r_line = rel.clone();
+            for (path, alias) in &file_aliases {
+                let needle = format!("{path}:");
+                if r_line.contains(&needle) {
+                    r_line = r_line.replace(&needle, &format!("{alias}:"));
+                }
+            }
+            out.push_str(&format!("  {r_line}\n"));
         }
         if let Some(code) = &item.code_slice {
             out.push_str("  ```code\n");
@@ -147,10 +228,12 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         }
     }
 
-    if pack.small_repo_complete {
-        out.push_str("[complete] Small repo map complete; read target file lines directly.\n");
-    } else if pack.level == "L1" || pack.level == "L2" {
-        out.push_str("[next] Open cited F*:start-end lines directly to edit, or request level=L3 if inline code is needed.\n");
+    if !pack.omit_next {
+        if pack.small_repo_complete {
+            out.push_str("[complete] Small repo map complete; read target file lines directly.\n");
+        } else if pack.level == "L1" || pack.level == "L2" {
+            out.push_str("[next] Open cited F*:start-end lines directly to edit, or request level=L3 if inline code is needed.\n");
+        }
     }
     out
 }

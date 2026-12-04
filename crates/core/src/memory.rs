@@ -438,9 +438,12 @@ pub fn search_memory(
         }
     }
 
-    // 3. Semantic embedding similarity over memory vectors
+    // 3. Semantic embedding similarity over memory vectors (skip cold ONNX load for exact path/symbol targets,
+    // and enforce E5's >= 0.80 threshold so unrelated memories aren't injected into every query).
+    let is_exact_path_or_sym =
+        !q_lower.contains(char::is_whitespace) && (q_lower.contains('/') || q_lower.contains(':'));
     if let Some(conn) = db {
-        if !query.trim().is_empty() {
+        if !q_lower.is_empty() && !is_exact_path_or_sym {
             if let Some(q_vec) = semantic::embed_query(query) {
                 if let Ok(mut stmt) = conn.prepare("SELECT mem_id, vector FROM memory_vectors") {
                     if let Ok(rows) = stmt.query_map([], |r| {
@@ -452,7 +455,7 @@ pub fn search_memory(
                                 std::slice::from_raw_parts(blob.as_ptr() as *const i8, blob.len())
                             };
                             let sim = semantic::cosine_i8(&q_vec, d_vec);
-                            if sim > 0.72 {
+                            if sim >= 0.805 {
                                 *scores.entry(id).or_default() += sim * 0.65;
                             }
                         }

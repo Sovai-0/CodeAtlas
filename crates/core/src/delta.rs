@@ -17,6 +17,15 @@ pub struct SessionState {
     /// Node IDs already delivered to this session at `last_revision` so unchanged items aren't repeated.
     #[serde(default)]
     pub seen_nodes: Vec<String>,
+    /// Map of `node_id -> body_hash` delivered in this session for `/compact`-safe 1-line compression.
+    #[serde(default)]
+    pub seen_node_hashes: BTreeMap<String, String>,
+    /// Normalized key of the most recent `atlas_context` query in this session.
+    #[serde(default)]
+    pub last_query_norm: String,
+    /// Primary `path:start-end` coordinates from the most recent query for safe repeat responses.
+    #[serde(default)]
+    pub last_top_spans: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -74,20 +83,52 @@ pub fn record_session_watermark(
     revision: u64,
     delivered_nodes: &[String],
 ) -> Result<()> {
+    record_session_context(
+        root,
+        session_id,
+        agent,
+        revision,
+        delivered_nodes,
+        &BTreeMap::new(),
+        "",
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_session_context(
+    root: &Path,
+    session_id: &str,
+    agent: &str,
+    revision: u64,
+    delivered_nodes: &[String],
+    delivered_hashes: &BTreeMap<String, String>,
+    query_norm: &str,
+    top_spans: &[String],
+) -> Result<()> {
     let clean_id = session_id.trim();
     if clean_id.is_empty() {
         return Ok(());
     }
     validate_index_dir(root)?;
     let mut sessions = read_sessions(root)?;
-    let mut merged_seen: BTreeSet<String> = sessions
+    let prev_same_rev = sessions
         .get(clean_id)
-        .filter(|prev| prev.last_revision == revision)
+        .filter(|prev| prev.last_revision == revision);
+    let mut merged_seen: BTreeSet<String> = prev_same_rev
         .map(|prev| prev.seen_nodes.iter().cloned().collect())
+        .unwrap_or_default();
+    let mut merged_hashes: BTreeMap<String, String> = prev_same_rev
+        .map(|prev| prev.seen_node_hashes.clone())
         .unwrap_or_default();
     for id in delivered_nodes {
         if merged_seen.len() < 500 {
             merged_seen.insert(id.clone());
+        }
+    }
+    for (id, h) in delivered_hashes {
+        if merged_hashes.len() < 500 {
+            merged_hashes.insert(id.clone(), h.clone());
         }
     }
     sessions.insert(
@@ -98,6 +139,9 @@ pub fn record_session_watermark(
             last_revision: revision,
             updated_at: now(),
             seen_nodes: merged_seen.into_iter().collect(),
+            seen_node_hashes: merged_hashes,
+            last_query_norm: query_norm.to_string(),
+            last_top_spans: top_spans.to_vec(),
         },
     );
     // Prune oldest sessions if > 60

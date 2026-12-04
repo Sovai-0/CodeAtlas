@@ -254,7 +254,11 @@ pub fn trace_feature_flow(
                 &te.source
             };
             if seen_tests.insert(candidate_id.clone()) {
-                if let Some(tnode) = query::node_by_id_pub(db, candidate_id)? {
+                if let Some(mut tnode) = query::node_by_id_pub(db, candidate_id)? {
+                    if tnode.kind == "file" && te.evidence.start_line > 1 {
+                        tnode.span.start_line = te.evidence.start_line;
+                        tnode.span.end_line = te.evidence.end_line.max(te.evidence.start_line);
+                    }
                     related_tests.push(tnode);
                 }
             }

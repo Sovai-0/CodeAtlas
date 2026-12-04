@@ -74,6 +74,10 @@ pub struct ContextItem {
     pub relations: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_slice: Option<String>,
+    #[serde(default)]
+    pub seen_unchanged: bool,
+    #[serde(default)]
+    pub updated_since_seen: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +88,8 @@ pub struct ContextPack {
     pub max_tokens: usize,
     pub used_tokens: usize,
     pub stale: bool,
+    #[serde(default)]
+    pub stale_files: BTreeSet<String>,
     pub small_repo_complete: bool,
     pub languages: BTreeMap<String, usize>,
     pub entry_points: Vec<String>,
@@ -92,6 +98,20 @@ pub struct ContextPack {
     #[serde(skip)]
     pub memories: Vec<memory::MemoryHit>,
     pub auto_delta: Option<delta::DeltaReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_files: Vec<(String, String)>,
+    #[serde(default)]
+    pub repeat_unchanged: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repeat_spans: Vec<String>,
+    #[serde(default)]
+    pub compact_coords_only: bool,
+    #[serde(default)]
+    pub omit_docs: bool,
+    #[serde(default)]
+    pub omit_next: bool,
     pub items: Vec<ContextItem>,
 }
 
@@ -430,6 +450,29 @@ fn tokens(text: &str) -> Vec<String> {
         "это",
         "все",
         "его",
+        "проходит",
+        "проверить",
+        "проверяется",
+        "меняется",
+        "чем",
+        "через",
+        "идёт",
+        "идет",
+        "работает",
+        "после",
+        "перед",
+        "между",
+        "цепочка",
+        "цепочку",
+        "does",
+        "work",
+        "works",
+        "flow",
+        "trace",
+        "chain",
+        "pipeline",
+        "verify",
+        "tested",
     ];
     let mut output = Vec::new();
     for part in searchable(text)
@@ -449,6 +492,42 @@ fn tokens(text: &str) -> Vec<String> {
 fn add_token(tokens: &mut Vec<String>, token: &str) {
     if token.chars().count() >= 2 && !tokens.iter().any(|stored| stored == token) {
         tokens.push(token.to_owned());
+    }
+}
+
+/// Algorithmic morphological stemmer for FTS5 prefix queries: strips standard Russian/Cyrillic
+/// inflection suffixes while preserving root stems (`бронирования` -> `бронирован`, `сотрудником` -> `сотрудник`,
+/// `заявке` -> `заявк`, `отмена` -> `отмен`, `базы` -> `баз`), leaving ASCII/code identifiers intact.
+fn fts_stem(word: &str) -> String {
+    let has_cyrillic = word.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    if !has_cyrillic {
+        return word.to_string();
+    }
+    let char_len = word.chars().count();
+    if char_len < 4 {
+        return word.to_string();
+    }
+    const SUFFIXES: &[&str] = &[
+        "ами", "ями", "ого", "его", "ому", "ему", "иях", "иям", "ием", "ией", "ию", "ия", "ие",
+        "ий", "ом", "ем", "ам", "ям", "ах", "ях", "ой", "ей", "ую", "юю", "ов", "ев", "а", "я",
+        "у", "ю", "е", "ы", "и", "о",
+    ];
+    let min_root = if char_len == 4 { 3 } else { 4 };
+    for suf in SUFFIXES {
+        if let Some(stripped) = word.strip_suffix(suf) {
+            if stripped.chars().count() >= min_root {
+                return stripped.to_string();
+            }
+        }
+    }
+    word.to_string()
+}
+
+fn clean_semantic_query(raw: &str, words: &[String]) -> String {
+    if words.len() >= 2 {
+        words.join(" ")
+    } else {
+        raw.to_string()
     }
 }
 
@@ -607,16 +686,27 @@ fn search_hybrid(
         }
     }
 
-    // --- Signal 2: AST-Aware FTS5 BM25 Search ---
+    // --- Signal 2: AST-Aware FTS5 BM25 Search (with Cyrillic morphological prefix stems) ---
     if !semantic_only && !symbol_only && !words.is_empty() {
-        // Try strict AND match first for high precision; supplement with OR only if sparse
-        let and_query = words
+        let stems: Vec<String> = words
             .iter()
-            .take(6)
+            .filter(|w| {
+                !matches!(
+                    w.as_str(),
+                    "от" | "до" | "из" | "на" | "по" | "за" | "в" | "с"
+                )
+            })
+            .map(|w| fts_stem(w))
+            .collect();
+        let active_stems = if stems.is_empty() { &words } else { &stems };
+        // Try strict AND match when <= 3 focused terms; supplement with OR ranked by multi-stem overlap
+        let and_query = active_stems
+            .iter()
+            .take(4)
             .map(|w| format!("\"{w}\"*"))
             .collect::<Vec<_>>()
             .join(" AND ");
-        let or_query = words
+        let or_query = active_stems
             .iter()
             .take(10)
             .map(|w| format!("\"{w}\"*"))
@@ -634,7 +724,7 @@ fn search_hybrid(
         )?;
 
         let mut fts_rows = Vec::new();
-        if words.len() > 1 {
+        if active_stems.len() >= 2 && active_stems.len() <= 4 {
             if let Ok(rows) = fts_stmt.query_map(params![and_query, limit * 3], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -645,12 +735,12 @@ fn search_hybrid(
                 ))
             }) {
                 for r in rows.flatten() {
-                    fts_rows.push((r, 1.35f64));
+                    fts_rows.push((r, 1.45f64));
                 }
             }
         }
-        if fts_rows.len() < limit {
-            if let Ok(rows) = fts_stmt.query_map(params![or_query, limit * 4], |r| {
+        if fts_rows.len() < limit * 2 {
+            if let Ok(rows) = fts_stmt.query_map(params![or_query, limit * 6], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -660,7 +750,7 @@ fn search_hybrid(
                 ))
             }) {
                 for r in rows.flatten() {
-                    fts_rows.push((r, 0.85f64));
+                    fts_rows.push((r, 0.90f64));
                 }
             }
         }
@@ -683,8 +773,8 @@ fn search_hybrid(
             let best_offset = body
                 .lines()
                 .enumerate()
-                .max_by_key(|(_, line)| count_terms(line, &words))
-                .filter(|(_, line)| count_terms(line, &words) > 0)
+                .max_by_key(|(_, line)| count_terms(line, active_stems))
+                .filter(|(_, line)| count_terms(line, active_stems) > 0)
                 .map_or(0u32, |(idx, _)| idx as u32);
             let target_line = start_line + best_offset;
 
@@ -704,7 +794,7 @@ fn search_hybrid(
             };
             let is_test = frameworks_like_test(&path);
             let test_factor = if is_test && !test_requested {
-                0.65
+                0.55
             } else if is_test && test_requested {
                 1.35
             } else {
@@ -715,8 +805,12 @@ fn search_hybrid(
             } else {
                 1.0
             };
-            let path_overlap = count_terms(&searchable(&path), &words) as f64 * 0.12;
-            let contrib = (mult * test_factor * doc_factor + path_overlap * doc_factor)
+            let combined_hay = format!("{} {} {}", searchable(&path), node.name, body);
+            let stem_hits = count_terms(&combined_hay, active_stems);
+            let multi_stem_boost = 1.0 + (stem_hits.saturating_sub(1) as f64) * 0.65;
+            let path_overlap = count_terms(&searchable(&path), active_stems) as f64 * 0.18;
+            let contrib = ((mult * multi_stem_boost * test_factor * doc_factor)
+                + path_overlap * doc_factor)
                 / (rrf_k + rank as f64 + 1.0);
             *rrf_scores.entry(node.id.clone()).or_default() += contrib;
             sources.entry(node.id.clone()).or_default().insert("bm25");
@@ -748,7 +842,8 @@ fn search_hybrid(
     };
 
     if (!symbol_only || semantic_only) && (!looks_like_identifier_lookup || rrf_scores.is_empty()) {
-        if let Ok(sem_hits) = semantic::search_symbol_vectors(db, &normalized, limit * 2 + 12) {
+        let sem_q = clean_semantic_query(&normalized, &words);
+        if let Ok(sem_hits) = semantic::search_symbol_vectors(db, &sem_q, limit * 2 + 16) {
             let top_sim = sem_hits.first().map_or(0.0, |(_, s)| *s);
             let spread = if has_non_ascii { 0.075 } else { 0.06 };
             for (rank, (nid, sim)) in sem_hits.into_iter().enumerate() {
@@ -766,8 +861,17 @@ fn search_hybrid(
                 if !path_in_scope(&node.span.path, scope_paths) {
                     continue;
                 }
-                let base_mult = if has_non_ascii { 2.25 } else { 1.45 };
-                let sem_weight = base_mult * ((sim - 0.70).max(0.05) * 5.5).min(1.65);
+                let is_tiny_type =
+                    node.kind == "type" && node.span.end_line <= node.span.start_line + 1;
+                let test_pen = if !test_requested && frameworks_like_test(&node.span.path) {
+                    0.60
+                } else if is_tiny_type {
+                    0.72
+                } else {
+                    1.0
+                };
+                let base_mult = if has_non_ascii { 2.15 } else { 1.45 };
+                let sem_weight = base_mult * test_pen * ((sim - 0.70).max(0.05) * 5.5).min(1.65);
                 *rrf_scores.entry(node.id.clone()).or_default() +=
                     sem_weight / (rrf_k + rank as f64 + 1.0);
                 sources.entry(node.id.clone()).or_default().insert("sem");
@@ -999,8 +1103,686 @@ pub fn source(root: &Path, path: &str, start: Option<u32>, end: Option<u32>) -> 
     })
 }
 
-/// Primary v0.2+ progressive context builder supporting L0..L4, real BPE token budgeting,
-/// session-aware auto-deltas, persistent project memory, and context caching.
+fn has_flow_markers(query: &str) -> bool {
+    let l = query.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "как проходит",
+        "цепоч",
+        "от роут",
+        "от http",
+        "до баз",
+        "до бд",
+        "путь запрос",
+        "где проверяется",
+        "сквозн",
+        "вебхук",
+        "обработк",
+        "how does",
+        "from route",
+        "to db",
+        "to database",
+        "end-to-end",
+        "lifecycle",
+        "pipeline",
+        "flow",
+        "trace",
+    ];
+    MARKERS.iter().any(|m| l.contains(m))
+}
+
+fn edge_signal_score(edge: &Edge, anchor: &Node, other: &Node, incoming: bool) -> i32 {
+    let mut score = if edge.confidence == Confidence::Inferred {
+        0
+    } else {
+        12
+    };
+    let opath = other.span.path.to_ascii_lowercase();
+    let oname = other.name.to_ascii_lowercase();
+    let anchor_dir = anchor.span.path.rsplit_once('/').map_or("", |(d, _)| d);
+    let other_dir = other.span.path.rsplit_once('/').map_or("", |(d, _)| d);
+
+    if incoming {
+        if matches!(other.kind.as_str(), "route" | "api_route" | "entry_point")
+            || opath.contains("/api/")
+            || opath.ends_with("/route.ts")
+            || opath.ends_with("/route.js")
+            || opath.contains("webhook")
+        {
+            score += 45;
+        } else if opath.contains("action")
+            || opath.contains("handler")
+            || opath.contains("cards/")
+            || opath.contains("dispatch")
+        {
+            score += 32;
+        } else if !frameworks_like_test(&opath) {
+            score += 18;
+        }
+    } else {
+        if edge.kind == "database" || opath.ends_with(".prisma") || opath.ends_with(".sql") {
+            score += 34;
+        }
+        let write_verb = [
+            "commit",
+            "apply",
+            "save",
+            "write",
+            "insert",
+            "update",
+            "delete",
+            "cancel",
+            "reject",
+            "change",
+            "transition",
+            "handle",
+            "dispatch",
+            "press",
+            "execute",
+        ]
+        .iter()
+        .any(|v| oname.contains(v));
+        let guard_verb = ["authorize", "guard", "validate", "parse", "verify"]
+            .iter()
+            .any(|v| oname.contains(v));
+        let dto_noise = oname.starts_with("to") && oname.ends_with("dto")
+            || oname.starts_with("load") && oname.ends_with("dto")
+            || oname.starts_with("format");
+        if write_verb {
+            score += 48;
+        } else if guard_verb {
+            score += 32;
+        }
+        if !anchor_dir.is_empty() && anchor_dir == other_dir && !dto_noise {
+            score += 16;
+        }
+        if dto_noise {
+            score -= 14;
+        }
+    }
+    score
+}
+
+fn find_best_test_for_nodes(
+    db: &Connection,
+    node_ids: &[String],
+    visited_paths: &[String],
+) -> Result<Option<(String, String, u32, String, Confidence)>> {
+    // Returns (path, language, line, label, confidence)
+    for nid in node_ids {
+        let test_edges = direct_edges(db, nid, true, true, &["test", "call", "import"], None, 24)?;
+        for edge in test_edges {
+            let incoming = edge.target == *nid;
+            let other_id = if incoming { &edge.source } else { &edge.target };
+            let Some(other) = node_by_id(db, other_id)? else {
+                continue;
+            };
+            let is_test = edge.kind == "test"
+                || other.kind == "test"
+                || frameworks_like_test(&other.span.path);
+            if !is_test {
+                continue;
+            }
+            let line = if edge.evidence.path == other.span.path && edge.evidence.start_line > 0 {
+                edge.evidence.start_line
+            } else {
+                other.span.start_line.max(1)
+            };
+            let label = if other.kind == "file" {
+                other
+                    .span
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&other.name)
+                    .to_string()
+            } else {
+                other.name.clone()
+            };
+            return Ok(Some((
+                other.span.path,
+                other.language,
+                line,
+                label,
+                edge.confidence,
+            )));
+        }
+    }
+
+    // Fallback for Next.js / HTTP routes: look for E2E / integration test mentioning the static API route prefix
+    for p in visited_paths {
+        if let Some(idx) = p.find("api/") {
+            let sub = &p[idx..];
+            let static_segs: Vec<&str> = sub
+                .split('/')
+                .take_while(|seg| !seg.starts_with('[') && !seg.starts_with("route."))
+                .collect();
+            if static_segs.len() >= 2 {
+                let route_frag = static_segs.join("/");
+                let fts_q = static_segs
+                    .iter()
+                    .map(|s| format!("\"{s}\""))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                if let Ok(mut stmt) = db.prepare_cached(
+                    "SELECT path, line, body FROM text_search WHERE text_search MATCH ?1 LIMIT 20",
+                ) {
+                    if let Ok(rows) = stmt.query_map([&fts_q], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, u32>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    }) {
+                        for (tpath, tline, tbody) in rows.flatten() {
+                            if frameworks_like_test(&tpath) && tbody.contains(&route_frag) {
+                                let offset = tbody
+                                    .lines()
+                                    .position(|l| l.contains(&route_frag))
+                                    .unwrap_or(0)
+                                    as u32;
+                                let lang = stored_file(db, &tpath)?
+                                    .map_or_else(|| "TypeScript".into(), |(l, _, _)| l);
+                                let fname = tpath.rsplit('/').next().unwrap_or(&tpath).to_string();
+                                return Ok(Some((
+                                    tpath,
+                                    lang,
+                                    tline + offset,
+                                    fname,
+                                    Confidence::Inferred,
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
+    let edges = direct_edges(
+        db,
+        &node.id,
+        true,
+        true,
+        &[
+            "call",
+            "route",
+            "api_client",
+            "database",
+            "dataflow",
+            "test",
+        ],
+        None,
+        28,
+    )?;
+    let mut incoming_scored: Vec<(i32, String)> = Vec::new();
+    let mut outgoing_scored: Vec<(i32, String)> = Vec::new();
+    let mut best_test: Option<String> = None;
+
+    for edge in edges {
+        let incoming = edge.target == node.id;
+        let other_id = if incoming { &edge.source } else { &edge.target };
+        let Some(other) = node_by_id(db, other_id)? else {
+            continue;
+        };
+        if other.kind == "module" {
+            continue;
+        }
+        let is_test =
+            edge.kind == "test" || other.kind == "test" || frameworks_like_test(&other.span.path);
+        let conf_suffix = if edge.confidence == Confidence::Inferred {
+            " [?inferred]"
+        } else {
+            ""
+        };
+
+        if is_test {
+            if best_test.is_none() {
+                let line = if edge.evidence.path == other.span.path && edge.evidence.start_line > 0
+                {
+                    edge.evidence.start_line
+                } else {
+                    other.span.start_line.max(1)
+                };
+                let label = if other.kind == "file" {
+                    other.span.path.rsplit('/').next().unwrap_or(&other.name)
+                } else {
+                    other.name.as_str()
+                };
+                best_test = Some(format!(
+                    "~ test {}:{} {label}{conf_suffix}",
+                    other.span.path, line
+                ));
+            }
+            continue;
+        }
+
+        if other.kind == "file" {
+            continue;
+        }
+
+        let sc = edge_signal_score(&edge, node, &other, incoming);
+        if incoming {
+            incoming_scored.push((
+                sc,
+                format!(
+                    "<- {} {}:{} {}{conf_suffix}",
+                    edge.kind, other.span.path, edge.evidence.start_line, other.name
+                ),
+            ));
+        } else {
+            outgoing_scored.push((
+                sc,
+                format!(
+                    "-> {} {}:{} {}{conf_suffix}",
+                    edge.kind, other.span.path, other.span.start_line, other.name
+                ),
+            ));
+        }
+    }
+
+    incoming_scored.sort_by(|a, b| b.0.cmp(&a.0));
+    outgoing_scored.sort_by(|a, b| b.0.cmp(&a.0));
+    incoming_scored.dedup_by(|a, b| a.1 == b.1);
+    outgoing_scored.dedup_by(|a, b| a.1 == b.1);
+
+    let mut out = Vec::with_capacity(5);
+    for (_, s) in incoming_scored.into_iter().take(2) {
+        out.push(s);
+    }
+    for (_, s) in outgoing_scored.into_iter().take(2) {
+        out.push(s);
+    }
+    if let Some(t) = best_test {
+        out.push(t);
+    }
+    Ok(out)
+}
+
+fn build_evidence_chain(
+    db: &Connection,
+    candidates: &[RankedCandidate],
+) -> Result<(Vec<String>, Vec<(String, String)>)> {
+    // Pick the best architectural anchor among high-scoring candidates (preferring substantive
+    // multi-line handlers/services connected to routes/actions/DB over 3-line utility helpers).
+    let mut best_anchor: Option<(f64, Node)> = None;
+    for (idx, c) in candidates.iter().take(6).enumerate() {
+        if matches!(c.node.kind.as_str(), "file" | "module" | "type")
+            || frameworks_like_test(&c.node.span.path)
+        {
+            continue;
+        }
+        let span_lines = c.node.span.end_line.saturating_sub(c.node.span.start_line) + 1;
+        let deg_edges = direct_edges(
+            db,
+            &c.node.id,
+            true,
+            true,
+            &["route", "call", "database", "api_client"],
+            None,
+            10,
+        )?;
+        let has_route_or_db = deg_edges.iter().any(|e| {
+            matches!(e.kind.as_str(), "route" | "database" | "api_client")
+                || e.evidence.path.contains("/api/")
+                || e.evidence.path.contains("webhook")
+                || e.evidence.path.contains("action")
+                || e.evidence.path.contains("cards/")
+        });
+        let mut rank_val = c.score * 30.0 - (idx as f64) * 1.5;
+        if span_lines >= 8 {
+            rank_val += 8.0;
+        } else if span_lines <= 4 {
+            rank_val -= 6.0;
+        }
+        rank_val += (deg_edges.len().min(6) as f64) * 1.6;
+        if has_route_or_db {
+            rank_val += 7.5;
+        }
+        if best_anchor.as_ref().is_none_or(|(b, _)| rank_val > *b) {
+            best_anchor = Some((rank_val, c.node.clone()));
+        }
+    }
+    let Some(anchor) = best_anchor
+        .map(|(_, n)| n)
+        .or_else(|| candidates.first().map(|c| c.node.clone()))
+    else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+
+    let mut files: Vec<(String, String)> =
+        vec![(anchor.span.path.clone(), anchor.language.clone())];
+    let mut chain_ids: Vec<String> = Vec::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    visited.insert(anchor.id.clone());
+
+    // 1. Best upstream entry chain (up to 2 hops: Entry -> Mid -> Anchor)
+    let mut upstream_hops: Vec<(Node, String, u32, Confidence)> = Vec::new();
+    let mut cur_target = anchor.clone();
+    for _ in 0..2 {
+        let in_edges = direct_edges(
+            db,
+            &cur_target.id,
+            true,
+            false,
+            &["route", "api_client", "entry_point", "call"],
+            None,
+            20,
+        )?;
+        let mut best_in: Option<(i32, Node, Edge)> = None;
+        for edge in in_edges {
+            if visited.contains(&edge.source) {
+                continue;
+            }
+            let Some(caller) = node_by_id(db, &edge.source)? else {
+                continue;
+            };
+            if matches!(caller.kind.as_str(), "file" | "module")
+                || frameworks_like_test(&caller.span.path)
+            {
+                continue;
+            }
+            let sc = edge_signal_score(&edge, &cur_target, &caller, true);
+            if best_in.as_ref().is_none_or(|(b, _, _)| sc > *b) {
+                best_in = Some((sc, caller, edge));
+            }
+        }
+        if let Some((sc, caller, edge)) = best_in {
+            if sc < 10 && !upstream_hops.is_empty() {
+                break;
+            }
+            visited.insert(caller.id.clone());
+            files.push((caller.span.path.clone(), caller.language.clone()));
+            let is_terminal_entry =
+                matches!(caller.kind.as_str(), "route" | "api_route" | "entry_point")
+                    || caller.span.path.contains("/api/")
+                    || caller.span.path.contains("webhook");
+            upstream_hops.push((
+                caller.clone(),
+                edge.evidence.path,
+                edge.evidence.start_line,
+                edge.confidence,
+            ));
+            cur_target = caller;
+            if is_terminal_entry {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    upstream_hops.reverse();
+
+    // 2. Best downstream execution spine (up to 2 hops: Anchor -> Commit/Guard -> DB)
+    let mut downstream_hops: Vec<(Node, String, u32, Confidence)> = Vec::new();
+    let mut cur_src = anchor.clone();
+    for _ in 0..2 {
+        let out_edges = direct_edges(
+            db,
+            &cur_src.id,
+            false,
+            true,
+            &["call", "database", "dataflow", "api_client"],
+            None,
+            24,
+        )?;
+        let mut best_out: Option<(i32, Node, Edge)> = None;
+        for edge in out_edges {
+            if visited.contains(&edge.target) {
+                continue;
+            }
+            let Some(callee) = node_by_id(db, &edge.target)? else {
+                continue;
+            };
+            if matches!(callee.kind.as_str(), "file" | "module")
+                || frameworks_like_test(&callee.span.path)
+            {
+                continue;
+            }
+            let sc = edge_signal_score(&edge, &cur_src, &callee, false);
+            if best_out.as_ref().is_none_or(|(b, _, _)| sc > *b) {
+                best_out = Some((sc, callee, edge));
+            }
+        }
+        if let Some((sc, callee, edge)) = best_out {
+            if sc < 12 {
+                break;
+            }
+            visited.insert(callee.id.clone());
+            files.push((callee.span.path.clone(), callee.language.clone()));
+            let is_db = edge.kind == "database" || callee.span.path.ends_with(".prisma");
+            downstream_hops.push((
+                callee.clone(),
+                edge.evidence.path,
+                edge.evidence.start_line,
+                edge.confidence,
+            ));
+            cur_src = callee;
+            if is_db {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    let mut lines = Vec::new();
+    if !upstream_hops.is_empty() || !downstream_hops.is_empty() {
+        let mut segments = Vec::new();
+        for (u_node, ev_path, ev_line, conf) in &upstream_hops {
+            chain_ids.push(u_node.id.clone());
+            let inf = if *conf == Confidence::Inferred {
+                " ?inferred"
+            } else {
+                ""
+            };
+            segments.push(format!(
+                "{}:{} {} (->{ev_path}:{ev_line}{inf})",
+                u_node.span.path, u_node.span.start_line, u_node.name
+            ));
+        }
+        chain_ids.push(anchor.id.clone());
+        segments.push(format!(
+            "{}:{} {}",
+            anchor.span.path, anchor.span.start_line, anchor.name
+        ));
+        for (d_node, ev_path, ev_line, conf) in &downstream_hops {
+            chain_ids.push(d_node.id.clone());
+            let inf = if *conf == Confidence::Inferred {
+                " ?inferred"
+            } else {
+                ""
+            };
+            segments.push(format!(
+                "({ev_path}:{ev_line}{inf})-> {}:{} {}",
+                d_node.span.path, d_node.span.start_line, d_node.name
+            ));
+        }
+        lines.push(segments.join(" -> "));
+    } else {
+        chain_ids.push(anchor.id.clone());
+    }
+
+    // Also include top-3 candidate IDs & paths when searching for a verification test
+    for c in candidates.iter().take(3) {
+        if !chain_ids.contains(&c.node.id) {
+            chain_ids.push(c.node.id.clone());
+        }
+        files.push((c.node.span.path.clone(), c.node.language.clone()));
+    }
+    let visited_paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    if let Some((tpath, tlang, tline, tlabel, tconf)) =
+        find_best_test_for_nodes(db, &chain_ids, &visited_paths)?
+    {
+        files.push((tpath.clone(), tlang));
+        let inf = if tconf == Confidence::Inferred {
+            " [?inferred]"
+        } else {
+            ""
+        };
+        lines.push(format!("~ test {tpath}:{tline} {tlabel}{inf}"));
+    }
+
+    Ok((lines, files))
+}
+
+fn refresh_pack_staleness(root: &Path, db: &Connection, pack: &mut ContextPack) -> Result<()> {
+    let mut checked: BTreeMap<String, bool> = BTreeMap::new();
+    let mut stale_set = BTreeSet::new();
+    let all_paths: Vec<String> = pack
+        .items
+        .iter()
+        .map(|i| i.node.span.path.clone())
+        .chain(pack.chain_files.iter().map(|(p, _)| p.clone()))
+        .collect();
+    for path in all_paths {
+        let s = if let Some(&prev) = checked.get(&path) {
+            prev
+        } else {
+            let st =
+                stored_file(db, &path)?.is_some_and(|(_, _, hash)| is_stale(root, &path, &hash));
+            checked.insert(path.clone(), st);
+            st
+        };
+        if s {
+            stale_set.insert(path);
+        }
+    }
+    pack.stale = !stale_set.is_empty();
+    pack.stale_files = stale_set;
+    Ok(())
+}
+
+/// Guarantees `count_tokens(render_context_acf(pack)) <= max_tokens` by shedding lower-priority
+/// layers (P3 -> P2 -> P1) while preserving file paths and line coordinates (P0).
+fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
+    let measure = |p: &ContextPack| budget::count_tokens(&format::render_context_acf(p));
+    let mut cur = measure(pack);
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 1. Drop [next] hint
+    pack.omit_next = true;
+    cur = measure(pack);
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 2. Drop inline code slices from back to front (L3/L4)
+    for idx in (0..pack.items.len()).rev() {
+        if pack.items[idx].code_slice.take().is_some() {
+            cur = measure(pack);
+            if cur <= max_tokens {
+                pack.used_tokens = cur;
+                return;
+            }
+        }
+    }
+
+    // 3. Drop conventions one by one
+    while !pack.conventions.is_empty() && cur > max_tokens {
+        pack.conventions.pop();
+        cur = measure(pack);
+    }
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 4. Drop doc comments
+    pack.omit_docs = true;
+    cur = measure(pack);
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 5. Drop memories & auto_delta
+    while !pack.memories.is_empty() && cur > max_tokens {
+        pack.memories.pop();
+        cur = measure(pack);
+    }
+    if cur > max_tokens && pack.auto_delta.take().is_some() {
+        cur = measure(pack);
+    }
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 6. Trim secondary focus items down to top 3 while keeping [chain]
+    while pack.items.len() > 3 && cur > max_tokens {
+        pack.items.pop();
+        cur = measure(pack);
+    }
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 7. Trim per-item non-test relations from tail items first
+    for idx in (0..pack.items.len()).rev() {
+        while pack.items[idx].relations.len() > 1 && cur > max_tokens {
+            if let Some(pos) = pack.items[idx]
+                .relations
+                .iter()
+                .rposition(|r| !r.starts_with("~ test"))
+            {
+                pack.items[idx].relations.remove(pos);
+            } else {
+                pack.items[idx].relations.pop();
+            }
+            cur = measure(pack);
+        }
+    }
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 8. Switch to compact coordinate mode (drops verbose signatures & language tags)
+    pack.compact_coords_only = true;
+    cur = measure(pack);
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+        return;
+    }
+
+    // 9. Trim chain lines & remaining items down to 1 essential coordinate
+    while !pack.chain.is_empty() && cur > max_tokens {
+        pack.chain.pop();
+        if pack.chain.is_empty() {
+            pack.chain_files.clear();
+        }
+        cur = measure(pack);
+    }
+    while pack.items.len() > 1 && cur > max_tokens {
+        pack.items.pop();
+        cur = measure(pack);
+    }
+    while !pack.items.is_empty() && !pack.items[0].relations.is_empty() && cur > max_tokens {
+        pack.items[0].relations.pop();
+        cur = measure(pack);
+    }
+    // L0 fallback trimming if level == L0 with tiny budget
+    while !pack.entry_points.is_empty() && cur > max_tokens {
+        pack.entry_points.pop();
+        cur = measure(pack);
+    }
+    while !pack.modules.is_empty() && cur > max_tokens {
+        pack.modules.pop();
+        cur = measure(pack);
+    }
+    pack.used_tokens = cur;
+}
+
+/// Primary v0.3+ progressive context builder supporting L0..L4, strict end-to-end BPE token budgeting,
+/// query-intent routing, inline feature chains + verification tests, and `/compact`-safe session dedup.
 pub fn build_context_pack(
     root: &Path,
     query: &str,
@@ -1012,10 +1794,56 @@ pub fn build_context_pack(
 ) -> Result<ContextPack> {
     let db = database(root)?;
     let rev = index::last_change(&db)?.context("Index is not ready")?;
-    let max_tokens = max_tokens.clamp(120, 100_000);
+    let max_tokens = max_tokens.clamp(60, 100_000);
+    let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
+    let query_norm = format!(
+        "{}:{}:{}",
+        level.as_str(),
+        scope_paths.join(","),
+        query.trim().to_lowercase()
+    );
+
+    let prev_session = clean_sid.and_then(|sid| delta::get_session(root, sid).ok().flatten());
+
+    // Fast path for identical repeat query in the same session & revision when files are fresh
+    if since_rev.is_none() {
+        if let Some(prev) = &prev_session {
+            if prev.last_revision == rev.revision && prev.last_query_norm == query_norm {
+                let any_stale = prev.last_top_spans.iter().any(|sp| {
+                    let p = sp.split(':').next().unwrap_or("");
+                    stored_file(&db, p)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|(_, _, h)| is_stale(root, p, &h))
+                });
+                if !any_stale {
+                    let mut repeat_pack = ContextPack {
+                        project: project_name(root),
+                        revision: rev.revision,
+                        level: level.as_str().into(),
+                        max_tokens,
+                        used_tokens: 0,
+                        stale: false,
+                        repeat_unchanged: true,
+                        repeat_spans: prev.last_top_spans.clone(),
+                        ..ContextPack::default()
+                    };
+                    while repeat_pack.repeat_spans.len() > 1
+                        && budget::count_tokens(&format::render_context_acf(&repeat_pack))
+                            > max_tokens
+                    {
+                        repeat_pack.repeat_spans.pop();
+                    }
+                    repeat_pack.used_tokens =
+                        budget::count_tokens(&format::render_context_acf(&repeat_pack));
+                    return Ok(repeat_pack);
+                }
+            }
+        }
+    }
 
     // Check SQLite query cache when session-specific state isn't requested
-    let use_cache = session_id.is_none_or(|s| s.trim().is_empty()) && since_rev.is_none();
+    let use_cache = clean_sid.is_none() && since_rev.is_none();
     let cache_key = format!(
         "{}:{}:{}:{}:{}",
         rev.revision,
@@ -1035,25 +1863,36 @@ pub fn build_context_pack(
             .optional()
         {
             if let Ok(mut cached_pack) = serde_json::from_str::<ContextPack>(&cached_json) {
+                let anchor_keys: Vec<String> = cached_pack
+                    .items
+                    .iter()
+                    .flat_map(|i| [i.node.id.clone(), i.node.span.path.clone()])
+                    .collect();
                 cached_pack.memories =
-                    memory::search_memory(root, Some(&db), query, &[], 3).unwrap_or_default();
+                    memory::search_memory(root, Some(&db), query, &anchor_keys, 3)
+                        .unwrap_or_default();
+                refresh_pack_staleness(root, &db, &mut cached_pack)?;
+                enforce_pack_budget(&mut cached_pack, max_tokens);
                 return Ok(cached_pack);
             }
         }
     }
 
-    let conventions = memory::read_conventions(root)
-        .map(|c| c.rules)
-        .unwrap_or_default();
+    let same_rev_followup = prev_session
+        .as_ref()
+        .is_some_and(|p| p.last_revision == rev.revision);
+    // Omit repeating project-wide conventions on follow-up turns within the same session & revision
+    let conventions = if same_rev_followup {
+        Vec::new()
+    } else {
+        memory::read_conventions(root)
+            .map(|c| c.rules)
+            .unwrap_or_default()
+    };
 
     // Auto-delta if session previously observed an older revision
-    let auto_delta = if since_rev.is_some()
-        || session_id
-            .filter(|s| !s.trim().is_empty())
-            .and_then(|sid| delta::get_session(root, sid).ok().flatten())
-            .is_some()
-    {
-        delta::compute_delta(root, since_rev, session_id)
+    let auto_delta = if since_rev.is_some() || prev_session.is_some() {
+        delta::compute_delta(root, since_rev, clean_sid)
             .ok()
             .filter(|d| d.session_verified && !d.up_to_date)
     } else {
@@ -1091,18 +1930,31 @@ pub fn build_context_pack(
             conventions,
             memories,
             auto_delta,
-            items: Vec::new(),
+            ..ContextPack::default()
         };
-        pack.used_tokens = budget::count_tokens(&format::render_context_acf(&pack));
-        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
-            let _ = delta::record_session_watermark(root, sid, sid, rev.revision, &[]);
+        enforce_pack_budget(&mut pack, max_tokens);
+        if let Some(sid) = clean_sid {
+            let _ = delta::record_session_context(
+                root,
+                sid,
+                sid,
+                rev.revision,
+                &[],
+                &BTreeMap::new(),
+                &query_norm,
+                &[],
+            );
         }
         return Ok(pack);
     }
 
-    // Small-repo fast path vs full hybrid search
+    // Query-Intent Routing:
+    // 1) Small-repo map -> 2) Exact File / Exact Symbol fast path (< 5ms, zero ONNX) -> 3) Flow/Hybrid RRF
     let small_repo = rev.files > 0 && rev.files <= 10 && query.trim().is_empty();
-    let candidates = if small_repo {
+    let trimmed_q = query.trim().trim_start_matches("./").replace('\\', "/");
+    let single_token_q = !trimmed_q.is_empty() && !trimmed_q.contains(char::is_whitespace);
+
+    let candidates: Vec<RankedCandidate> = if small_repo {
         let mut stmt = db.prepare(
             "SELECT data FROM nodes WHERE kind NOT IN ('module', 'external_dependency')
              ORDER BY path, start_line LIMIT 24",
@@ -1119,9 +1971,87 @@ pub fn build_context_pack(
                 reason: "repo_map".into(),
             })
             .collect()
+    } else if single_token_q
+        && (trimmed_q.contains('/') || trimmed_q.contains(':') || trimmed_q.contains('#'))
+        && resolve_node(&db, &trimmed_q).is_ok()
+    {
+        let resolved = resolve_node(&db, &trimmed_q)?;
+        if resolved.kind == "file" {
+            let syms = nodes_in_file(&db, &resolved.span.path, 8)?;
+            if syms.is_empty() {
+                vec![RankedCandidate {
+                    evidence_line: resolved.span.start_line,
+                    node: resolved,
+                    score: 1.0,
+                    reason: "exact_file".into(),
+                }]
+            } else {
+                syms.into_iter()
+                    .enumerate()
+                    .map(|(i, n)| RankedCandidate {
+                        evidence_line: n.span.start_line,
+                        node: n,
+                        score: (1.0 - (i as f64) * 0.04).max(0.6),
+                        reason: "exact_file".into(),
+                    })
+                    .collect()
+            }
+        } else {
+            let mut exact_list = vec![RankedCandidate {
+                evidence_line: resolved.span.start_line,
+                node: resolved.clone(),
+                score: 1.0,
+                reason: "exact_symbol".into(),
+            }];
+            let neigh_edges = direct_edges(
+                &db,
+                &resolved.id,
+                true,
+                true,
+                &["route", "call", "database", "api_client"],
+                None,
+                16,
+            )?;
+            let mut scored_neigh: Vec<(i32, Node)> = Vec::new();
+            let mut seen_n = BTreeSet::new();
+            seen_n.insert(resolved.id.clone());
+            for e in neigh_edges {
+                let incoming = e.target == resolved.id;
+                let oid = if incoming { &e.source } else { &e.target };
+                if !seen_n.insert(oid.clone()) {
+                    continue;
+                }
+                if let Some(onode) = node_by_id(&db, oid)? {
+                    if !matches!(onode.kind.as_str(), "file" | "module")
+                        && !frameworks_like_test(&onode.span.path)
+                        && path_in_scope(&onode.span.path, scope_paths)
+                    {
+                        scored_neigh
+                            .push((edge_signal_score(&e, &resolved, &onode, incoming), onode));
+                    }
+                }
+            }
+            scored_neigh.sort_by(|a, b| b.0.cmp(&a.0));
+            for (idx, (_, n)) in scored_neigh.into_iter().take(3).enumerate() {
+                exact_list.push(RankedCandidate {
+                    evidence_line: n.span.start_line,
+                    node: n,
+                    score: 0.78 - (idx as f64) * 0.06,
+                    reason: "direct_flow".into(),
+                });
+            }
+            exact_list
+        }
     } else {
+        let is_flow = has_flow_markers(query);
         let top_k = match level {
-            ContextLevel::L1 | ContextLevel::L2 => 9,
+            ContextLevel::L1 | ContextLevel::L2 => {
+                if is_flow {
+                    11
+                } else {
+                    8
+                }
+            }
             ContextLevel::L3 => 12,
             ContextLevel::L4 => 18,
             ContextLevel::L0 => 0,
@@ -1133,8 +2063,17 @@ pub fn build_context_pack(
         .iter()
         .flat_map(|c| [c.node.id.clone(), c.node.span.path.clone()])
         .collect();
-    let memories =
-        memory::search_memory(root, Some(&db), query, &anchor_keys, 3).unwrap_or_default();
+    let memories = if same_rev_followup {
+        Vec::new()
+    } else {
+        memory::search_memory(root, Some(&db), query, &anchor_keys, 3).unwrap_or_default()
+    };
+
+    let (chain, chain_files) = if level.includes_graph() && !candidates.is_empty() {
+        build_evidence_chain(&db, &candidates)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let mut pack = ContextPack {
         project: project_name(root),
@@ -1144,19 +2083,23 @@ pub fn build_context_pack(
         used_tokens: 0,
         stale: false,
         small_repo_complete: small_repo,
-        languages: BTreeMap::new(),
-        entry_points: Vec::new(),
-        modules: Vec::new(),
         conventions,
         memories,
         auto_delta,
-        items: Vec::new(),
+        chain,
+        chain_files,
+        ..ContextPack::default()
     };
 
-    let mut used = budget::count_tokens(&format::render_context_acf(&pack));
+    let prev_hashes = prev_session
+        .as_ref()
+        .filter(|p| p.last_revision == rev.revision)
+        .map(|p| &p.seen_node_hashes);
+
     let mut span_dedup = SpanDeduplicator::default();
     let mut stale_by_path: BTreeMap<String, bool> = BTreeMap::new();
     let mut delivered_ids = Vec::new();
+    let mut delivered_hashes = BTreeMap::new();
 
     for cand in candidates {
         let path = cand.node.span.path.clone();
@@ -1169,59 +2112,34 @@ pub fn build_context_pack(
             s
         };
 
-        let mut relations = Vec::new();
-        if level.includes_graph() {
-            let edges = direct_edges(
-                &db,
-                &cand.node.id,
-                true,
-                true,
-                &[
-                    "call",
-                    "route",
-                    "api_client",
-                    "database",
-                    "dataflow",
-                    "test",
-                ],
-                None,
-                6,
-            )?;
-            for edge in edges {
-                let incoming = edge.target == cand.node.id;
-                let other_id = if incoming { &edge.source } else { &edge.target };
-                let Some(other) = node_by_id(&db, other_id)? else {
-                    continue;
-                };
-                if matches!(other.kind.as_str(), "file" | "module") {
-                    continue;
-                }
-                let conf = match edge.confidence {
-                    Confidence::Explicit => "explicit",
-                    Confidence::Resolved => "resolved",
-                    Confidence::Inferred => "?inferred",
-                };
-                if edge.kind == "test" {
-                    relations.push(format!(
-                        "~ test {}:{} {} [{conf}]",
-                        other.span.path, other.span.start_line, other.name
-                    ));
-                } else if incoming {
-                    relations.push(format!(
-                        "<- {} {}:{} {} [{conf}]",
-                        edge.kind, other.span.path, edge.evidence.start_line, other.name
-                    ));
+        let cur_body_hash = cand
+            .node
+            .metadata
+            .get("body_hash")
+            .cloned()
+            .unwrap_or_default();
+        let (seen_unchanged, updated_since_seen) = if let Some(hmap) = prev_hashes {
+            if let Some(old_h) = hmap.get(&cand.node.id) {
+                if !file_stale && !cur_body_hash.is_empty() && old_h == &cur_body_hash {
+                    (true, false)
                 } else {
-                    relations.push(format!(
-                        "-> {} {}:{} {} [{conf}]",
-                        edge.kind, other.span.path, other.span.start_line, other.name
-                    ));
+                    (false, true)
                 }
+            } else {
+                (false, false)
             }
-        }
+        } else {
+            (false, false)
+        };
+
+        let relations = if level.includes_graph() && !seen_unchanged {
+            select_item_relations(&db, &cand.node)?
+        } else {
+            Vec::new()
+        };
 
         let mut code_slice = None;
-        if level.includes_code() {
+        if level.includes_code() && !seen_unchanged {
             let start = cand.node.span.start_line.max(1);
             let max_lines = if level == ContextLevel::L4 { 120 } else { 36 };
             let end = cand
@@ -1237,62 +2155,50 @@ pub fn build_context_pack(
             }
         }
 
-        let item = ContextItem {
+        pack.items.push(ContextItem {
             node: cand.node,
             score: cand.score,
             match_source: cand.reason,
             relations,
             code_slice,
-        };
-
-        // Incremental O(1) BPE cost check per item!
-        let sig = item
-            .node
-            .metadata
-            .get("signature")
-            .map_or(item.node.name.as_str(), String::as_str);
-        let item_repr = format!(
-            "{}:{}-{} {} {}\n{}\n{}",
-            path,
-            item.node.span.start_line,
-            item.node.span.end_line,
-            sig,
-            item.relations.join("\n"),
-            item.node.metadata.get("doc").map_or("", String::as_str),
-            item.code_slice.as_deref().unwrap_or("")
-        );
-        let item_tokens = budget::count_tokens(&item_repr) + 8;
-        if !pack.items.is_empty() && used + item_tokens > max_tokens {
-            // Try dropping inline code_slice if at L3 before skipping item altogether
-            if item.code_slice.is_some() {
-                let slim_tokens = budget::count_tokens(sig) + 18;
-                if used + slim_tokens <= max_tokens {
-                    let mut slim = item;
-                    slim.code_slice = None;
-                    pack.stale |= file_stale;
-                    delivered_ids.push(slim.node.id.clone());
-                    pack.items.push(slim);
-                }
-            }
-            break;
-        }
-        if pack.items.is_empty() && used + item_tokens > max_tokens {
-            bail!(
-                "Token budget ({max_tokens}) is too small for the first match (~{} tokens)",
-                used + item_tokens
-            );
-        }
-        used += item_tokens;
-        pack.stale |= file_stale;
-        delivered_ids.push(item.node.id.clone());
-        pack.items.push(item);
+            seen_unchanged,
+            updated_since_seen,
+        });
     }
 
-    pack.used_tokens = budget::count_tokens(&format::render_context_acf(&pack));
+    refresh_pack_staleness(root, &db, &mut pack)?;
+    enforce_pack_budget(&mut pack, max_tokens);
 
-    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
-        let _ = delta::record_session_watermark(root, sid, sid, rev.revision, &delivered_ids);
-    } else if use_cache && !pack.stale {
+    for item in &pack.items {
+        delivered_ids.push(item.node.id.clone());
+        if let Some(bh) = item.node.metadata.get("body_hash") {
+            delivered_hashes.insert(item.node.id.clone(), bh.clone());
+        }
+    }
+    let top_spans: Vec<String> = pack
+        .items
+        .iter()
+        .take(4)
+        .map(|i| {
+            format!(
+                "{}:{}-{}",
+                i.node.span.path, i.node.span.start_line, i.node.span.end_line
+            )
+        })
+        .collect();
+
+    if let Some(sid) = clean_sid {
+        let _ = delta::record_session_context(
+            root,
+            sid,
+            sid,
+            rev.revision,
+            &delivered_ids,
+            &delivered_hashes,
+            &query_norm,
+            &top_spans,
+        );
+    } else if use_cache && !pack.stale && !pack.compact_coords_only {
         if let Ok(rw_db) = Connection::open(index_dir(root).join("index.db")) {
             if let Ok(payload) = serde_json::to_string(&pack) {
                 let _ = rw_db.execute(

@@ -333,3 +333,177 @@ fn semantic_search_memory_staleness_delta_flow_and_handoff_work_end_to_end() {
         "Expected stale anchor warning in ACF:\n{acf_after}"
     );
 }
+
+#[test]
+fn v030_strict_budget_cache_freshness_chain_test_slot_and_session_dedup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/api")).unwrap();
+    fs::create_dir_all(root.join("src/booking")).unwrap();
+    fs::create_dir_all(root.join("e2e")).unwrap();
+
+    fs::write(
+        root.join("src/api/route.ts"),
+        "import { changeStatus } from '../booking/transitions';\nexport async function POST(id: string, reason: string) {\n  return changeStatus(id, reason);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/booking/transitions.ts"),
+        "export async function changeStatus(id: string, reason: string) {\n  if (!reason) throw new Error('reason required');\n  return commitStatus(id, reason);\n}\n\nexport async function commitStatus(id: string, reason: string) {\n  return { id, status: 'CANCELLED', reason };\n}\n",
+    )
+    .unwrap();
+    // File-scope test callback (like Vitest / Playwright `test(...)`)
+    fs::write(
+        root.join("src/booking/booking.int.test.ts"),
+        "import { changeStatus } from './transitions';\n\n// integration suite\nconst res = changeStatus('b1', 'client cancelled');\n",
+    )
+    .unwrap();
+
+    let cancelled = AtomicBool::new(false);
+    update(
+        root,
+        IndexJob {
+            rebuild: true,
+            cancelled: &cancelled,
+            progress: &|_| {},
+        },
+    )
+    .unwrap();
+
+    // Seed conventions + memories to stress tight budgets
+    fs::create_dir_all(root.join(".codeatlas/memory")).unwrap();
+    fs::write(
+        root.join(".codeatlas/memory/conventions.json"),
+        r#"{"rules":["Always require cancellation reason","Use optimistic locking in transactions","Record audit log on status mutation","Never leak staff PII"]}"#,
+    )
+    .unwrap();
+    memory::record(
+        root,
+        memory::RecordMemoryInput {
+            kind: "decision".into(),
+            title: "Cancellation guard".into(),
+            summary: "Reject empty or whitespace-only cancellation reasons in changeStatus before calling commitStatus.".into(),
+            details: String::new(),
+            anchors: vec!["changeStatus".into()],
+            tags: vec![],
+            agent: "test".into(),
+        },
+    )
+    .unwrap();
+
+    // 1. Strict budget = 120 tokens with 0 matches AND with matches!
+    let zero_pack = build_context_pack(
+        root,
+        "zzzz_unmatched_query_99999",
+        ContextLevel::L2,
+        120,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let zero_acf = format::render_context_acf(&zero_pack);
+    assert!(
+        atlas_core::count_tokens(&zero_acf) <= 120,
+        "0-match ACF exceeded 120 tokens ({}):\n{zero_acf}",
+        atlas_core::count_tokens(&zero_acf)
+    );
+
+    let tight_pack =
+        build_context_pack(root, "changeStatus", ContextLevel::L2, 120, None, None, &[]).unwrap();
+    let tight_acf = format::render_context_acf(&tight_pack);
+    assert!(
+        atlas_core::count_tokens(&tight_acf) <= 120 && tight_acf.contains("transitions.ts"),
+        "Tight-budget ACF exceeded 120 tokens ({}) or lost coordinates:\n{tight_acf}",
+        atlas_core::count_tokens(&tight_acf)
+    );
+
+    // 2. Evidence [chain] + file-scope Vitest test line in first response + cache freshness (`stale=1`)
+    let flow_pack = build_context_pack(
+        root,
+        "src/booking/transitions.ts:changeStatus",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(!flow_pack.stale);
+    let flow_acf = format::render_context_acf(&flow_pack);
+    assert!(
+        flow_acf.contains("[chain]")
+            && flow_acf.contains("POST")
+            && flow_acf.contains("commitStatus")
+            && flow_acf.contains(":4 booking.int.test.ts"),
+        "Expected full [chain] + exact file-scope test line 4 in:\n{flow_acf}"
+    );
+
+    // Edit file on disk WITHOUT re-indexing -> cached query MUST now report `stale = true` (`stale=1`)!
+    let orig_ts = fs::read_to_string(root.join("src/booking/transitions.ts")).unwrap();
+    fs::write(
+        root.join("src/booking/transitions.ts"),
+        format!("{orig_ts}\n// unindexed edit\n"),
+    )
+    .unwrap();
+    let cached_after_edit = build_context_pack(
+        root,
+        "src/booking/transitions.ts:changeStatus",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(
+        cached_after_edit.stale,
+        "Cache hit returned stale=false after disk edit!"
+    );
+    fs::write(root.join("src/booking/transitions.ts"), orig_ts).unwrap();
+
+    // 3. Session deduplication (`repeat=1` with coordinates + `[seen]` compression on follow-up)
+    let s1 = build_context_pack(
+        root,
+        "src/booking/transitions.ts:changeStatus",
+        ContextLevel::L2,
+        1200,
+        Some("sess-v030"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let s1_rep = build_context_pack(
+        root,
+        "src/booking/transitions.ts:changeStatus",
+        ContextLevel::L2,
+        1200,
+        Some("sess-v030"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let s1_rep_acf = format::render_context_acf(&s1_rep);
+    assert!(
+        s1_rep.repeat_unchanged
+            && s1_rep.used_tokens < s1.used_tokens / 3
+            && s1_rep_acf.contains("transitions.ts:1-4"),
+        "Repeat session response should be compact and preserve coordinates:\n{s1_rep_acf}"
+    );
+
+    let s2_follow = build_context_pack(
+        root,
+        "src/booking/transitions.ts:commitStatus",
+        ContextLevel::L2,
+        1200,
+        Some("sess-v030"),
+        None,
+        &[],
+    )
+    .unwrap();
+    let s2_acf = format::render_context_acf(&s2_follow);
+    assert!(
+        s2_acf.contains("[seen]"),
+        "Follow-up query should compress already-seen collaborator with [seen]:\n{s2_acf}"
+    );
+}

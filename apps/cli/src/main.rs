@@ -239,7 +239,19 @@ async fn main() -> Result<()> {
                 )?;
                 return print_raw(&format::render_context_acf(&pack));
             }
-            serde_json::to_value(atlas_core::context(&root, &query, budget)?)?
+            if session.is_some() || since_rev.is_some() || lvl != ContextLevel::L2 {
+                serde_json::to_value(atlas_core::build_context_pack(
+                    &root,
+                    &query,
+                    lvl,
+                    budget,
+                    session.as_deref(),
+                    since_rev,
+                    &[],
+                )?)?
+            } else {
+                serde_json::to_value(atlas_core::context(&root, &query, budget)?)?
+            }
         }
         Command::Delta { since_rev, session } => {
             let d = delta::compute_delta(&root, since_rev, session.as_deref())?;
