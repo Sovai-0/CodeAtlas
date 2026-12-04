@@ -3,7 +3,10 @@ use anyhow::Result;
 use atlas_core::{delta, format, handoff, memory, ContextLevel, Relation};
 use rmcp::{
     handler::server::wrapper::Parameters,
-    model::{Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CacheScope, Implementation, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+        ServerCapabilities, ServerConfig,
+    },
     schemars,
     service::RequestContext,
     tool, tool_handler, tool_router,
@@ -127,8 +130,8 @@ struct RefreshArgs {
 
 /// MCP server state. The workspace is resolved lazily so one global config entry
 /// (`codeatlas serve` without `--project`) serves every project:
-/// explicit `--project` > `project` tool argument > index found from the working
-/// directory > client MCP roots. Folders without `.codeatlas/index.db` are never indexed.
+/// `project` tool argument > previously selected workspace > explicit `--project`
+/// or index found from the working directory > client MCP roots.
 #[derive(Clone)]
 struct Atlas {
     explicit: Option<PathBuf>,
@@ -167,13 +170,19 @@ pub async fn serve(explicit: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Walks up from `start` to the nearest directory that already has a CodeAtlas index.
+/// Walks up from `start` to the nearest directory that already has a CodeAtlas index,
+/// stopping at `.git` boundaries so an unindexed repo never inherits a parent's index.
 fn find_index_root(start: &Path) -> Option<PathBuf> {
     let start = atlas_core::project_root(start).ok()?;
-    start
-        .ancestors()
-        .find(|dir| atlas_core::has_index(dir))
-        .map(Path::to_path_buf)
+    for dir in start.ancestors() {
+        if atlas_core::has_index(dir) {
+            return Some(dir.to_path_buf());
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+    }
+    None
 }
 
 fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
@@ -200,9 +209,16 @@ fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
 }
 
-const NOT_INDEXED: &str = "CodeAtlas: this workspace is not indexed, so do not use codeatlas tools in this chat. If its AGENTS.md has a CodeAtlas section, retry once with project=\"<absolute workspace root>\".";
+const NOT_INDEXED: &str = "CodeAtlas: this workspace is not indexed. Use other tools here, or pass an indexed workspace's absolute path as `project`.";
 
 impl Atlas {
+    fn selected_root(&self) -> Option<PathBuf> {
+        let cached = self.cached.lock().unwrap().clone();
+        cached
+            .or_else(|| self.explicit.clone())
+            .or_else(|| self.startup.clone())
+    }
+
     #[allow(deprecated)] // MCP roots (SEP-2577 deprecated) remain a useful fallback for older clients.
     async fn root(
         &self,
@@ -216,16 +232,17 @@ impl Atlas {
             *self.cached.lock().unwrap() = Some(found.clone());
             return Ok(found);
         }
-        if let Some(cached) = self.cached.lock().unwrap().clone() {
-            return Ok(cached);
-        }
-        if let Some(root) = self.explicit.clone().or_else(|| self.startup.clone()) {
-            return Ok(root);
+        if let Some(root) = self.selected_root() {
+            // Keep the selected workspace even if its index disappears. Falling back here
+            // could silently return results for a different repository.
+            if atlas_core::has_index(&root) {
+                return Ok(root);
+            }
+            return Err(ErrorData::invalid_params(NOT_INDEXED, None));
         }
         let supports_roots = context
-            .peer
-            .peer_info()
-            .is_some_and(|info| info.capabilities.roots.is_some());
+            .client_capabilities()
+            .is_some_and(|capabilities| capabilities.roots.is_some());
         if supports_roots {
             if let Ok(Ok(listed)) =
                 tokio::time::timeout(Duration::from_secs(3), context.peer.list_roots()).await
@@ -247,12 +264,11 @@ impl Atlas {
     fn instructions(&self) -> String {
         match self.explicit.as_deref().or(self.startup.as_deref()) {
             Some(root) if atlas_core::has_index(root) => format!(
-                "Indexed workspace: {} (no `project` argument needed).\n{}",
-                root.display(),
-                atlas_core::GUIDE
+                "Indexed workspace: {}. For code navigation use `atlas_context` with a short query, then read the cited line ranges. Omit `project` in this workspace.",
+                root.display()
             ),
-            Some(_) => "CodeAtlas: this workspace is not indexed. Do not call codeatlas tools.".into(),
-            None => "CodeAtlas works ONLY in indexed projects: call codeatlas tools only if the workspace AGENTS.md/CLAUDE.md contains a `## CodeAtlas` section, otherwise never call them. In indexed projects pass `project: \"<absolute workspace root>\"` in the first codeatlas call.".into(),
+            Some(_) => "CodeAtlas: this workspace is not indexed. Do not call CodeAtlas tools here.".into(),
+            None => "CodeAtlas: no index found in the server's working directory. Do not call CodeAtlas tools unless they are available and your workspace's AGENTS.md or CLAUDE.md declares CodeAtlas. In that case, pass the absolute workspace root as `project` on the first call.".into(),
         }
     }
 }
@@ -671,5 +687,39 @@ impl ServerHandler for Atlas {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("codeatlas", env!("CARGO_PKG_VERSION")))
             .with_instructions(self.instructions())
+    }
+
+    #[allow(deprecated)] // Keep tool discovery available to clients that supply MCP roots.
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        // Codex starts stdio servers in the chat's working directory. Other clients
+        // may need the tools to select an indexed workspace with `project`.
+        let codex_without_roots = context
+            .client_info()
+            .is_some_and(|client| client.name == "codex-mcp-client")
+            && context
+                .client_capabilities()
+                .is_none_or(|capabilities| capabilities.roots.is_none());
+        let tools = if codex_without_roots
+            && !self
+                .selected_root()
+                .is_some_and(|root| atlas_core::has_index(&root))
+        {
+            Vec::new()
+        } else {
+            Self::tool_router().list_all()
+        };
+        let mut result = ListToolsResult::with_all_items(tools);
+        if context
+            .protocol_version()
+            .is_some_and(|version| version >= ProtocolVersion::V_2026_07_28)
+        {
+            result.ttl_ms = Some(0);
+            result.cache_scope = Some(CacheScope::Public);
+        }
+        Ok(result)
     }
 }

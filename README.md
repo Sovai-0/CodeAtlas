@@ -29,7 +29,7 @@ codeatlas --project /path/to/repo --format acf delta --session codex-1
 command = 'C:\Users\<you>\AppData\Local\CodeAtlas\codeatlas.exe'
 args = ['serve']
 ```
-Without `--project` the server auto-detects the indexed workspace per chat (working directory → `project` tool argument → MCP roots). In folders without `.codeatlas/index.db` it tells the agent not to use CodeAtlas and never creates an index.
+Without `--project`, the server checks its working directory and its parents up to the nearest Git root for `.codeatlas/index.db`. If it finds an index, it names the workspace in its MCP greeting. Codex launches the server in the chat's workspace and receives an empty tool list for unindexed folders. Start a new chat after indexing a folder for the first time. Other clients can pass the absolute path of an indexed workspace as `project` on the first tool call or supply MCP roots. Tool calls never create an index for an unindexed project.
 
 ### Antigravity / Claude Code (`mcp_config.json`)
 ```json

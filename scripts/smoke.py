@@ -203,8 +203,9 @@ def verify_branch_switch(binary, root):
 
 def verify_auto_workspace(binary, root):
     """Global `codeatlas serve` (no --project): silent in unindexed folders, auto-detects indexed ones."""
+    search = ("atlas_search", {"query": "change_booking_status"})
 
-    def session(cwd, calls):
+    def session(cwd, calls, *, client_name="codeatlas-smoke-auto", expected_tools=TOOLS):
         with subprocess.Popen(
             [binary, "serve"],
             cwd=str(cwd),
@@ -234,11 +235,13 @@ def verify_auto_workspace(binary, root):
                     {
                         "protocolVersion": "2025-11-25",
                         "capabilities": {},
-                        "clientInfo": {"name": "codeatlas-smoke-auto", "version": "2"},
+                        "clientInfo": {"name": client_name, "version": "2"},
                     },
                     1,
                 )["result"]
                 rpc("notifications/initialized", {})
+                listed = rpc("tools/list", {}, 2)["result"]["tools"]
+                assert {tool["name"] for tool in listed} == expected_tools, listed
                 results = [rpc("tools/call", {"name": n, "arguments": a}, 10 + i) for i, (n, a) in enumerate(calls)]
                 return hello.get("instructions", ""), results
             finally:
@@ -251,21 +254,53 @@ def verify_auto_workspace(binary, root):
     with tempfile.TemporaryDirectory(prefix="codeatlas-unindexed-") as other:
         other = Path(other)
         (other / "main.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
-        instructions, (miss, hit) = session(
+        instructions, (miss, refresh, hit, cached) = session(
             other,
             [
                 ("atlas_search", {"query": "hello"}),
+                ("atlas_refresh", {}),
                 ("atlas_search", {"query": "change_booking_status", "project": str(root)}),
+                ("atlas_search", {"query": "change_booking_status"}),
             ],
         )
-        assert "ONLY in indexed projects" in instructions, instructions
+        assert "Do not call CodeAtlas tools" in instructions and "atlas_context" not in instructions, instructions
         assert "error" in miss and "not indexed" in miss["error"]["message"], miss
+        assert "error" in refresh and "not indexed" in refresh["error"]["message"], refresh
         assert "booking.py" in hit["result"]["content"][0]["text"], hit
+        assert "booking.py" in cached["result"]["content"][0]["text"], cached
         assert not (other / ".codeatlas").exists(), "unindexed folders must never get an index"
+        instructions, _ = session(other, [], client_name="codex-mcp-client", expected_tools=set())
+        assert "Do not call CodeAtlas tools" in instructions, instructions
 
-    instructions, (auto,) = session(root, [("atlas_search", {"query": "change_booking_status"})])
+        index = root / ".codeatlas"
+        moved = root / ".codeatlas-offline"
+
+        def remove_and_restore_index():
+            yield ("atlas_search", {"query": "change_booking_status", "project": str(root)})
+            index.rename(moved)
+            yield search
+            yield search
+            moved.rename(index)
+            yield search
+
+        try:
+            _, (_, missing, still_missing, restored) = session(other, remove_and_restore_index())
+        finally:
+            if moved.exists():
+                moved.rename(index)
+        for reply in (missing, still_missing):
+            assert "error" in reply and "not indexed" in reply["error"]["message"], reply
+        assert "booking.py" in restored["result"]["content"][0]["text"], restored
+
+    nested = root / "nested-repo"
+    nested.mkdir()
+    (nested / ".git").write_text("gitdir: ../worktree-metadata\n", encoding="utf-8")
+    instructions, (auto,) = session(root, [search], client_name="codex-mcp-client")
     assert "Indexed workspace:" in instructions, instructions
     assert "booking.py" in auto["result"]["content"][0]["text"], auto
+    instructions, (isolated,) = session(nested, [search], client_name="codex-mcp-client", expected_tools=set())
+    assert "Do not call CodeAtlas tools" in instructions, instructions
+    assert "error" in isolated and "not indexed" in isolated["error"]["message"], isolated
 
 
 def main():
