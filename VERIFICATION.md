@@ -1,4 +1,4 @@
-﻿# Верификация CodeAtlas 0.2.2 (AI Context OS)
+# Верификация CodeAtlas 0.2.3 (AI Context OS)
 
 > **0.2.2:** глобальный режим `codeatlas serve` без `--project` — сервер сам находит проиндексированный проект (рабочая папка → аргумент `project` → MCP roots), а в папках без `.codeatlas/index.db` говорит агенту не вызывать инструменты и никогда не создаёт индекс (покрыто `scripts/smoke.py`).
 
