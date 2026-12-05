@@ -628,7 +628,7 @@ fn session_detail_upgrade_and_chain_only_disk_edit_force_fresh_context() {
 }
 
 #[test]
-fn a_context_coordinate_too_large_for_the_budget_returns_a_bounded_notice() {
+fn tiny_context_budget_returns_one_target_without_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let folder = "Mixed9Zebra7Quartz3".repeat(7);
@@ -644,23 +644,43 @@ fn a_context_coordinate_too_large_for_the_budget_returns_a_bounded_notice() {
     let session = Some("budget");
     let full = build_context_pack(root, &query, ContextLevel::L1, 250, session, None, &[]).unwrap();
     assert!(format::render_context_acf(&full).contains(&file));
-    for max_tokens in [60, 1, 0] {
-        let pack = build_context_pack(
-            root,
-            &query,
-            ContextLevel::L1,
-            max_tokens,
-            session,
-            None,
-            &[],
-        )
-        .unwrap();
-        let acf = format::render_context_acf(&pack);
-        assert!(pack.budget_exhausted && pack.items.is_empty());
-        assert_eq!(pack.used_tokens, atlas_core::count_tokens(&acf));
-        assert!(pack.used_tokens <= max_tokens);
-        if max_tokens == 60 {
-            assert!(acf.starts_with("[budget]"));
-        }
-    }
+    let known = build_context_pack(root, &query, ContextLevel::L1, 60, session, None, &[]).unwrap();
+    assert_eq!(
+        format::render_context_acf(&known),
+        "Requested file, lines 1-2\n"
+    );
+    assert!(known.compact_target.as_ref().unwrap().path_in_query);
+    assert!(known.used_tokens <= 60);
+    let repeated =
+        build_context_pack(root, &query, ContextLevel::L1, 60, session, None, &[]).unwrap();
+    assert_eq!(
+        format::render_context_acf(&repeated),
+        format::render_context_acf(&known)
+    );
+
+    let by_name = context(root, "threshold_example", 20).unwrap();
+    assert_eq!(by_name.acf, format!("{file}:1-2\n"));
+    let target = by_name.compact_target.unwrap();
+    assert_eq!(target.span.path, file);
+    assert!(!target.path_in_query);
+    assert_eq!(
+        by_name.estimated_tokens,
+        atlas_core::count_tokens(&by_name.acf)
+    );
+    assert!(by_name.estimated_tokens > 20);
+
+    fs::write(
+        root.join(&file),
+        "\ndef threshold_example():\n    return False\n",
+    )
+    .unwrap();
+    let stale = build_context_pack(root, &query, ContextLevel::L1, 60, session, None, &[]).unwrap();
+    assert_eq!(
+        format::render_context_acf(&stale),
+        "Requested file, lines 1-2 !stale\n"
+    );
+
+    let zero = build_context_pack(root, &query, ContextLevel::L1, 0, session, None, &[]).unwrap();
+    assert!(zero.budget_exhausted && zero.compact_target.is_none());
+    assert!(format::render_context_acf(&zero).is_empty());
 }

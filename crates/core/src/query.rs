@@ -64,6 +64,14 @@ pub struct ContextResult {
     pub revision: u64,
     pub indexed_at: u64,
     pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_target: Option<CompactTarget>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CompactTarget {
+    pub span: Span,
+    pub path_in_query: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,6 +118,8 @@ pub struct ContextPack {
     pub repeat_spans: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub budget_exhausted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_target: Option<CompactTarget>,
     #[serde(default)]
     pub compact_coords_only: bool,
     #[serde(default)]
@@ -1675,22 +1685,42 @@ fn refresh_pack_staleness(root: &Path, db: &Connection, pack: &mut ContextPack) 
     Ok(())
 }
 
-fn exhaust_pack_budget(pack: &mut ContextPack) {
+fn finish_with_minimal_context(pack: &mut ContextPack, query: &str) {
+    let compact_target = pack
+        .items
+        .first()
+        .map(|item| &item.node.span)
+        .filter(|span| pack.max_tokens > 0 && !span.path.is_empty() && span.start_line > 0)
+        .map(|span| {
+            let normalized = query.trim().replace('\\', "/");
+            let normalized = normalized.trim_start_matches("./");
+            CompactTarget {
+                path_in_query: normalized == span.path
+                    || normalized
+                        .strip_prefix(span.path.as_str())
+                        .is_some_and(|suffix| suffix.starts_with([':', '#'])),
+                span: span.clone(),
+            }
+        });
+    let stale = compact_target
+        .as_ref()
+        .is_some_and(|target| pack.stale_files.contains(&target.span.path));
     *pack = ContextPack {
         project: std::mem::take(&mut pack.project),
         revision: pack.revision,
         level: std::mem::take(&mut pack.level),
         max_tokens: pack.max_tokens,
-        stale: pack.stale,
-        budget_exhausted: true,
+        stale,
+        budget_exhausted: compact_target.is_none(),
+        compact_target,
         ..ContextPack::default()
     };
     pack.used_tokens = budget::count_tokens(&format::render_context_acf(pack));
 }
 
-/// Guarantees `count_tokens(render_context_acf(pack)) <= max_tokens` by shedding lower-priority
-/// layers (P3 -> P2 -> P1) while preserving file paths and line coordinates (P0).
-fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
+/// Trim to the requested budget, allowing one bare target span as the minimum useful reply.
+fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
+    let max_tokens = pack.max_tokens;
     let measure = |p: &ContextPack| budget::count_tokens(&format::render_context_acf(p));
     let mut cur = measure(pack);
     if cur <= max_tokens {
@@ -1706,7 +1736,7 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
         if cur <= max_tokens {
             pack.used_tokens = cur;
         } else {
-            exhaust_pack_budget(pack);
+            finish_with_minimal_context(pack, query);
         }
         return;
     }
@@ -1830,7 +1860,7 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
     if cur <= max_tokens {
         pack.used_tokens = cur;
     } else {
-        exhaust_pack_budget(pack);
+        finish_with_minimal_context(pack, query);
     }
 }
 
@@ -1847,7 +1877,7 @@ fn focus_fingerprint(item: &ContextItem, detail_key: &str) -> String {
     hash.finalize().to_hex().to_string()
 }
 
-/// Primary v0.3+ progressive context builder supporting L0..L4, strict end-to-end BPE token budgeting,
+/// Primary v0.3+ progressive context builder supporting L0..L4, BPE-budgeted context,
 /// query-intent routing, inline feature chains + verification tests, and `/compact`-safe session dedup.
 pub fn build_context_pack(
     root: &Path,
@@ -1892,7 +1922,7 @@ pub fn build_context_pack(
                     repeat_spans: last.top_spans.clone(),
                     ..ContextPack::default()
                 };
-                enforce_pack_budget(&mut repeat_pack, max_tokens);
+                enforce_pack_budget(&mut repeat_pack, query);
                 if !repeat_pack.budget_exhausted && repeat_pack.used_tokens < last.used_tokens {
                     return Ok(repeat_pack);
                 }
@@ -1923,7 +1953,7 @@ pub fn build_context_pack(
                     memory::search_memory(root, Some(&db), query, &anchor_keys, 3)
                         .unwrap_or_default();
                 refresh_pack_staleness(root, &db, &mut cached_pack)?;
-                enforce_pack_budget(&mut cached_pack, max_tokens);
+                enforce_pack_budget(&mut cached_pack, query);
                 return Ok(cached_pack);
             }
         }
@@ -1997,7 +2027,7 @@ pub fn build_context_pack(
             auto_delta,
             ..ContextPack::default()
         };
-        enforce_pack_budget(&mut pack, max_tokens);
+        enforce_pack_budget(&mut pack, query);
         if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
             let last_context = since_rev.is_none().then_some(delta::DeliveredContext {
                 query_key,
@@ -2233,7 +2263,7 @@ pub fn build_context_pack(
             }
         }
     }
-    enforce_pack_budget(&mut pack, max_tokens);
+    enforce_pack_budget(&mut pack, query);
 
     if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
         let delivered_ids: Vec<String> =
@@ -2249,7 +2279,7 @@ pub fn build_context_pack(
             })
             .map(|item| (item.node.id.clone(), focus_fingerprint(item, &detail_key)))
             .collect();
-        let last_context = if !pack.stale && since_rev.is_none() {
+        let last_context = if !pack.stale && since_rev.is_none() && pack.compact_target.is_none() {
             Some(delta::DeliveredContext {
                 query_key,
                 top_spans: pack
@@ -2276,7 +2306,12 @@ pub fn build_context_pack(
             &delivered_hashes,
             last_context,
         );
-    } else if use_cache && !pack.stale && !pack.compact_coords_only && !pack.budget_exhausted {
+    } else if use_cache
+        && !pack.stale
+        && !pack.compact_coords_only
+        && !pack.budget_exhausted
+        && pack.compact_target.is_none()
+    {
         if let Ok(rw_db) = Connection::open(index_dir(root).join("index.db")) {
             if let Ok(payload) = serde_json::to_string(&pack) {
                 let _ = rw_db.execute(
@@ -2322,6 +2357,7 @@ pub fn context(root: &Path, query: &str, max_tokens: usize) -> Result<ContextRes
         revision: rev.revision,
         indexed_at: rev.indexed_at,
         stale: pack.stale,
+        compact_target: pack.compact_target,
     })
 }
 

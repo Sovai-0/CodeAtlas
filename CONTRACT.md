@@ -1,4 +1,4 @@
-# CodeAtlas v0.3.1 Integration Contract
+# CodeAtlas v0.3.2 Integration Contract
 
 The Rust workspace uses `atlas-contract` (`SCHEMA_VERSION = 2`) for persisted per-file facts and graph DTOs. All paths in facts use forward slashes and are project-relative. Lines are one-based, inclusive. Node IDs stay stable when lines move. Symbol nodes carry `signature`, `doc`, `sig_hash`, and `body_hash` metadata so AST-level symbol diffs and semantic embeddings avoid recomputation when line numbers shift.
 
@@ -25,6 +25,8 @@ Analyzes privacy-redacted content across 19 Tree-sitter grammars plus framework/
 | `atlas_memory` | Persistent `.codeatlas/memory/*.jsonl` (`decision`, `solved_bug`, `known_issue`, `convention`) with symbol anchor staleness verification |
 | `atlas_handoff` | Cross-agent task & scoped context bundler (`T-XXX`) + `.codeatlas/runtime/locks.json` file lock coordination |
 | `atlas_refresh` | Parallel incremental index & ONNX vector refresh |
+
+`atlas_context` normally fits its ACF reply within `max_tokens`. If a positive budget cannot fit a useful result, it returns one target range without the usual sections. An exact path already present in the query is omitted from the text. If the caller needs the complete path, that single coordinate may exceed the budget. JSON exposes the same fallback as `compact_target` and reports the actual token count. A zero budget yields empty ACF.
 
 ## Desktop Bridge (`apps/desktop` + `ui/`)
 

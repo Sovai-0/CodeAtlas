@@ -20,6 +20,17 @@ fn conf_tag(c: Confidence) -> &'static str {
 /// Renders a `ContextPack` in Atlas Compact Format (ACF), minimizing token usage via
 /// dictionary file aliases (`F1`, `F2`) and compact 1-line signatures.
 pub fn render_context_acf(pack: &ContextPack) -> String {
+    if let Some(target) = &pack.compact_target {
+        let span = &target.span;
+        let start = span.start_line;
+        let end = span.end_line.max(start);
+        let stale = if pack.stale { " !stale" } else { "" };
+        return if target.path_in_query {
+            format!("Requested file, lines {start}-{end}{stale}\n")
+        } else {
+            format!("{}:{start}-{end}{stale}\n", span.path)
+        };
+    }
     if pack.budget_exhausted {
         return [
             "[budget] No room for context coordinates.\n",

@@ -32,7 +32,7 @@ struct ContextArgs {
     project: Option<String>,
     /// Detail level: L0 (map), L1 (targets), L2 (targets+graph, default), L3 (+code slices), L4 (full).
     level: Option<String>,
-    /// BPE token budget (defaults to level target, e.g. 1200 for L2).
+    /// BPE budget. One bare target span may exceed a small positive budget.
     max_tokens: Option<usize>,
     /// Agent/session identifier to enable automatic Delta Context across turns.
     session_id: Option<String>,
@@ -290,7 +290,7 @@ fn wants_json(fmt: Option<&str>) -> bool {
 #[tool_router]
 impl Atlas {
     #[tool(
-        description = "Primary context tool: returns progressive L0-L4 task context (ranked file:line spans, symbol signatures, call/test graph, project memory, and session delta) within a strict BPE token budget"
+        description = "Primary context tool: returns progressive L0-L4 task context (ranked file:line spans, symbol signatures, call/test graph, project memory, and session delta) with a BPE budget"
     )]
     async fn atlas_context(
         &self,
