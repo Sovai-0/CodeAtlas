@@ -628,6 +628,72 @@ fn session_detail_upgrade_and_chain_only_disk_edit_force_fresh_context() {
 }
 
 #[test]
+fn context_puts_runtime_before_verification_and_anchors_flow_to_that_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (file, code) in [
+        ("core/cache.py", "from core.disk import read_disk\n\ndef refresh_cache(path):\n    \"\"\"Check disk freshness before repeating a cached session.\"\"\"\n    return read_disk(path)\n"),
+        ("core/disk.py", "def read_disk(path):\n    return path.read_bytes()\n"),
+        ("scripts/eval_cache.py", "from core.cache import refresh_cache\n\ndef benchmark(path):\n    \"\"\"Search cache session repeat freshness chain disk tests.\"\"\"\n    return refresh_cache(path)\n"),
+        ("tests/cache_test.py", "from core.cache import refresh_cache\n\ndef test_cache_session_repeat_freshness(path):\n    \"\"\"Search cache session repeat freshness chain disk tests.\"\"\"\n    assert refresh_cache(path)\n"),
+    ] {
+        fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        fs::write(root.join(file), code).unwrap();
+    }
+    refresh(root).unwrap();
+
+    let mixed = build_context_pack(
+        root,
+        "search cache session repeat freshness chain disk tests",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let acf = format::render_context_acf(&mixed);
+    assert_eq!(mixed.items[0].node.span.path, "core/cache.py", "{acf}");
+    assert!(
+        acf.contains("tests/cache_test.py") && !acf.contains("scripts/eval_cache.py"),
+        "{acf}"
+    );
+    assert!(
+        mixed.chain.is_empty(),
+        "Ordinary navigation should not attach a flow: {acf}"
+    );
+
+    let flow = build_context_pack(
+        root,
+        "core/cache.py:refresh_cache",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let chain = flow.chain.join("\n");
+    assert!(
+        chain.contains("refresh_cache") && chain.contains("read_disk"),
+        "{chain}"
+    );
+    assert!(!chain.contains("benchmark"), "{chain}");
+
+    let tests = build_context_pack(
+        root,
+        "tests for cache session freshness",
+        ContextLevel::L1,
+        750,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(tests.items[0].node.span.path, "tests/cache_test.py");
+}
+
+#[test]
 fn tiny_context_budget_returns_one_target_without_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

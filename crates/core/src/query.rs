@@ -366,7 +366,7 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Result<Vec<Hit>> {
 pub fn search_filtered(root: &Path, query: &str, mode: &str, limit: usize) -> Result<Vec<Hit>> {
     let db = database(root)?;
     let tx = db.unchecked_transaction()?;
-    let hits = search_hybrid(&tx, Some(root), query, mode, limit.clamp(1, 60), &[])?;
+    let hits = search_hybrid(&tx, Some(root), query, mode, limit.clamp(1, 60), &[], false)?;
     let mut out = Vec::with_capacity(hits.len());
     for cand in hits {
         let mut h = make_hit(
@@ -583,12 +583,18 @@ fn search_hybrid(
     mode: &str,
     limit: usize,
     scope_paths: &[String],
+    implementation_first: bool,
 ) -> Result<Vec<RankedCandidate>> {
     let normalized = query.trim().replace('\\', "/");
     if normalized.is_empty() {
         return Ok(Vec::new());
     }
-    let words = tokens(&normalized);
+    let mut words = tokens(&normalized);
+    let asks_for_tests = words.iter().any(|word| is_test_term(word));
+    let test_requested = asks_for_tests && !implementation_first;
+    if implementation_first && asks_for_tests {
+        words.retain(|word| !is_test_term(word));
+    }
     let lower = normalized.to_lowercase();
     let rrf_k = 30.0f64;
 
@@ -599,9 +605,6 @@ fn search_hybrid(
 
     let symbol_only = mode.eq_ignore_ascii_case("symbol");
     let semantic_only = mode.eq_ignore_ascii_case("semantic");
-    let test_requested = words
-        .iter()
-        .any(|w| matches!(w.as_str(), "test" | "tests" | "spec" | "тест" | "тесты"));
 
     // --- Signal 1: Indexed Exact & Prefix Symbol / Path Lookup (Zero Full-Table Scan!) ---
     if !semantic_only {
@@ -767,9 +770,6 @@ fn search_hybrid(
             }
         }
 
-        let test_requested = words
-            .iter()
-            .any(|w| matches!(w.as_str(), "test" | "tests" | "spec" | "тест" | "тесты"));
         let docs_requested = words.iter().any(|w| {
             matches!(
                 w.as_str(),
@@ -854,7 +854,11 @@ fn search_hybrid(
     };
 
     if (!symbol_only || semantic_only) && (!looks_like_identifier_lookup || rrf_scores.is_empty()) {
-        let sem_q = clean_semantic_query(&normalized, &words);
+        let sem_q = if implementation_first && asks_for_tests {
+            words.join(" ")
+        } else {
+            clean_semantic_query(&normalized, &words)
+        };
         if let Ok(sem_hits) = semantic::search_symbol_vectors(db, &sem_q, limit * 2 + 16) {
             let top_sim = sem_hits.first().map_or(0.0, |(_, s)| *s);
             let spread = if has_non_ascii { 0.075 } else { 0.06 };
@@ -965,6 +969,17 @@ fn search_hybrid(
     }
 
     // Normalize top score to [0.0 .. 1.0] scale for clean display & relevance cutoff
+    if implementation_first {
+        for (id, score) in &mut rrf_scores {
+            if node_cache.get(id).is_some_and(is_supporting_node)
+                && !sources
+                    .get(id)
+                    .is_some_and(|signals| signals.contains("exact"))
+            {
+                *score *= 0.30;
+            }
+        }
+    }
     let max_raw = rrf_scores
         .values()
         .copied()
@@ -998,7 +1013,16 @@ fn search_hybrid(
             .then(a.1.evidence_line.cmp(&b.1.evidence_line))
     });
 
-    let filtered = budget::apply_relevance_cutoff(
+    // Mixed requests can keep one directly matched test without letting it displace code.
+    let verification_candidate = if implementation_first && asks_for_tests {
+        ranked
+            .iter()
+            .find(|(_, candidate)| is_test_node(&candidate.node) && has_direct_evidence(candidate))
+            .cloned()
+    } else {
+        None
+    };
+    let mut filtered = budget::apply_relevance_cutoff(
         ranked,
         0.44,
         2,
@@ -1006,17 +1030,83 @@ fn search_hybrid(
         |c| c.node.id.as_str(),
         |c| c.node.span.path.as_str(),
     );
+    if let Some(test) = verification_candidate {
+        if limit > 1
+            && !filtered
+                .iter()
+                .any(|(_, candidate)| is_test_node(&candidate.node))
+        {
+            if filtered.len() == limit {
+                filtered.pop();
+            }
+            filtered.push(test);
+        }
+    }
     Ok(filtered.into_iter().map(|(_, c)| c).collect())
 }
 
 fn frameworks_like_test(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower.contains(".test.")
+    lower.starts_with("tests/")
+        || lower.starts_with("__tests__/")
+        || lower.contains(".test.")
         || lower.contains(".spec.")
         || lower.contains("/tests/")
         || lower.contains("/__tests__/")
         || lower.ends_with("_test.py")
         || lower.starts_with("test_")
+}
+
+fn is_test_term(word: &str) -> bool {
+    matches!(word, "test" | "tests" | "spec" | "specs") || word.starts_with("тест")
+}
+
+fn is_test_node(node: &Node) -> bool {
+    node.kind == "test" || frameworks_like_test(&node.span.path)
+}
+
+fn is_tooling_node(node: &Node) -> bool {
+    let path = &node.span.path;
+    let first = path.split('/').next().unwrap_or_default();
+    matches!(first, "scripts" | "benches" | "benchmarks")
+        || path.contains("/benches/")
+        || matches!(node.name.as_str(), "benchmark" | "run_benchmark")
+}
+
+fn is_supporting_node(node: &Node) -> bool {
+    is_test_node(node)
+        || is_tooling_node(node)
+        || is_prose_or_doc_path(&node.span.path, &node.language)
+}
+
+fn has_direct_evidence(candidate: &RankedCandidate) -> bool {
+    candidate
+        .reason
+        .split('+')
+        .any(|signal| matches!(signal, "exact" | "exact_symbol" | "bm25" | "sem" | "symbol"))
+}
+
+fn asks_for_implementation(query: &str) -> bool {
+    let words = tokens(query);
+    !words.first().is_some_and(|word| is_test_term(word))
+        && !words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "benchmark"
+                    | "benchmarks"
+                    | "bench"
+                    | "eval"
+                    | "script"
+                    | "scripts"
+                    | "readme"
+                    | "doc"
+                    | "docs"
+                    | "markdown"
+                    | "changelog"
+                    | "документация"
+            ) || word.starts_with("бенчмарк")
+                || word.starts_with("скрипт")
+        })
 }
 
 fn is_prose_or_doc_path(path: &str, language: &str) -> bool {
@@ -1320,6 +1410,8 @@ fn select_item_relations(
     db: &Connection,
     node: &Node,
     scope_paths: &[String],
+    implementation_first: bool,
+    include_execution_edges: bool,
 ) -> Result<(Vec<String>, Vec<String>)> {
     let edges = direct_edges(
         db,
@@ -1379,7 +1471,10 @@ fn select_item_relations(
             continue;
         }
 
-        if other.kind == "file" {
+        if !include_execution_edges
+            || other.kind == "file"
+            || (implementation_first && is_tooling_node(&other))
+        {
             continue;
         }
 
@@ -1426,59 +1521,16 @@ fn select_item_relations(
 
 fn build_evidence_chain(
     db: &Connection,
-    candidates: &[RankedCandidate],
+    anchor: &Node,
     scope_paths: &[String],
+    implementation_first: bool,
+    query: &str,
 ) -> Result<(Vec<String>, Vec<(String, String)>)> {
-    // Pick the best architectural anchor among high-scoring candidates (preferring substantive
-    // multi-line handlers/services connected to routes/actions/DB over 3-line utility helpers).
-    let mut best_anchor: Option<(f64, Node)> = None;
-    for (idx, c) in candidates.iter().take(6).enumerate() {
-        if matches!(c.node.kind.as_str(), "file" | "module" | "type")
-            || frameworks_like_test(&c.node.span.path)
-        {
-            continue;
-        }
-        let span_lines = c.node.span.end_line.saturating_sub(c.node.span.start_line) + 1;
-        let deg_edges = direct_edges(
-            db,
-            &c.node.id,
-            true,
-            true,
-            &["route", "call", "database", "api_client"],
-            None,
-            10,
-        )?;
-        let has_route_or_db = deg_edges.iter().any(|e| {
-            matches!(e.kind.as_str(), "route" | "database" | "api_client")
-                || e.evidence.path.contains("/api/")
-                || e.evidence.path.contains("webhook")
-                || e.evidence.path.contains("action")
-                || e.evidence.path.contains("cards/")
-        });
-        let mut rank_val = c.score * 30.0 - (idx as f64) * 1.5;
-        if span_lines >= 8 {
-            rank_val += 8.0;
-        } else if span_lines <= 4 {
-            rank_val -= 6.0;
-        }
-        rank_val += (deg_edges.len().min(6) as f64) * 1.6;
-        if has_route_or_db {
-            rank_val += 7.5;
-        }
-        if best_anchor.as_ref().is_none_or(|(b, _)| rank_val > *b) {
-            best_anchor = Some((rank_val, c.node.clone()));
-        }
-    }
-    let Some(anchor) = best_anchor
-        .map(|(_, n)| n)
-        .or_else(|| candidates.first().map(|c| c.node.clone()))
-    else {
-        return Ok((Vec::new(), Vec::new()));
-    };
-
+    let query_terms = tokens(query);
+    let query_match = |node: &Node| count_terms(&searchable(&node.name), &query_terms) as i32 * 56;
     let mut files: Vec<(String, String)> =
         vec![(anchor.span.path.clone(), anchor.language.clone())];
-    let mut chain_ids: Vec<String> = Vec::new();
+    let mut chain_ids = vec![anchor.id.clone()];
     let mut visited: BTreeSet<String> = BTreeSet::new();
     visited.insert(anchor.id.clone());
 
@@ -1504,12 +1556,13 @@ fn build_evidence_chain(
                 continue;
             };
             if matches!(caller.kind.as_str(), "file" | "module")
-                || frameworks_like_test(&caller.span.path)
+                || is_test_node(&caller)
+                || (implementation_first && is_tooling_node(&caller))
                 || !path_in_scope(&caller.span.path, scope_paths)
             {
                 continue;
             }
-            let sc = edge_signal_score(&edge, &cur_target, &caller, true);
+            let sc = edge_signal_score(&edge, &cur_target, &caller, true) + query_match(&caller);
             if best_in.as_ref().is_none_or(|(b, _, _)| sc > *b) {
                 best_in = Some((sc, caller, edge));
             }
@@ -1562,12 +1615,13 @@ fn build_evidence_chain(
                 continue;
             };
             if matches!(callee.kind.as_str(), "file" | "module")
-                || frameworks_like_test(&callee.span.path)
+                || is_test_node(&callee)
+                || (implementation_first && is_tooling_node(&callee))
                 || !path_in_scope(&callee.span.path, scope_paths)
             {
                 continue;
             }
-            let sc = edge_signal_score(&edge, &cur_src, &callee, false);
+            let sc = edge_signal_score(&edge, &cur_src, &callee, false) + query_match(&callee);
             if best_out.as_ref().is_none_or(|(b, _, _)| sc > *b) {
                 best_out = Some((sc, callee, edge));
             }
@@ -1610,7 +1664,6 @@ fn build_evidence_chain(
                 u_node.span.path, u_node.span.start_line, u_node.name
             ));
         }
-        chain_ids.push(anchor.id.clone());
         segments.push(format!(
             "{}:{} {}",
             anchor.span.path, anchor.span.start_line, anchor.name
@@ -1631,19 +1684,10 @@ fn build_evidence_chain(
         lines.push(segments.join(" -> "));
     } else {
         files.clear();
-        chain_ids.push(anchor.id.clone());
     }
 
-    // Also include top-3 candidate IDs & paths when searching for a verification test
-    for c in candidates.iter().take(3) {
-        if !chain_ids.contains(&c.node.id) {
-            chain_ids.push(c.node.id.clone());
-        }
-    }
-    let visited_paths: Vec<String> = files
-        .iter()
-        .map(|(p, _)| p.clone())
-        .chain(candidates.iter().take(3).map(|c| c.node.span.path.clone()))
+    let visited_paths: Vec<String> = std::iter::once(anchor.span.path.clone())
+        .chain(files.iter().map(|(p, _)| p.clone()))
         .collect();
     if let Some((tpath, tlang, tline, tlabel, tconf)) =
         find_best_test_for_nodes(db, &chain_ids, &visited_paths, scope_paths)?
@@ -1892,7 +1936,8 @@ pub fn build_context_pack(
     let rev = index::last_change(&db)?.context("Index is not ready")?;
     let max_tokens = max_tokens.min(100_000);
     let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
-    let detail_key = serde_json::to_string(&(level.as_str(), max_tokens, scope_paths))?;
+    let detail_key =
+        serde_json::to_string(&("context-v3", level.as_str(), max_tokens, scope_paths))?;
     let query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
 
     let prev_session = clean_sid.and_then(|sid| delta::get_session(root, sid).ok().flatten());
@@ -1932,7 +1977,7 @@ pub fn build_context_pack(
 
     // Check SQLite query cache when session-specific state isn't requested
     let use_cache = clean_sid.is_none() && since_rev.is_none();
-    let cache_key = format!("context-v2:{}:{query_key}", rev.revision);
+    let cache_key = format!("{}:{query_key}", rev.revision);
     let cache_hash = blake3::hash(cache_key.as_bytes()).to_hex().to_string();
     if use_cache {
         if let Ok(Some(cached_json)) = db
@@ -2053,13 +2098,23 @@ pub fn build_context_pack(
     let small_repo = rev.files > 0 && rev.files <= 10 && query.trim().is_empty();
     let trimmed_q = query.trim().trim_start_matches("./").replace('\\', "/");
     let single_token_q = !trimmed_q.is_empty() && !trimmed_q.contains(char::is_whitespace);
+    let is_flow = has_flow_markers(query);
     let exact_target = if single_token_q && trimmed_q.contains(['/', ':', '#']) {
         resolve_node(&db, &trimmed_q).ok()
     } else {
         None
     };
+    let implementation_first = exact_target.as_ref().map_or_else(
+        || asks_for_implementation(query),
+        |node| !is_supporting_node(node),
+    );
+    let compact_navigation = implementation_first
+        && !is_flow
+        && !small_repo
+        && exact_target.is_none()
+        && matches!(level, ContextLevel::L1 | ContextLevel::L2);
 
-    let candidates: Vec<RankedCandidate> = if small_repo {
+    let mut candidates: Vec<RankedCandidate> = if small_repo {
         let mut stmt = db.prepare(
             "SELECT data FROM nodes WHERE kind NOT IN ('module', 'external_dependency')
              ORDER BY path, start_line",
@@ -2130,7 +2185,8 @@ pub fn build_context_pack(
                 }
                 if let Some(onode) = node_by_id(&db, oid)? {
                     if !matches!(onode.kind.as_str(), "file" | "module")
-                        && !frameworks_like_test(&onode.span.path)
+                        && !is_test_node(&onode)
+                        && (!implementation_first || !is_tooling_node(&onode))
                         && path_in_scope(&onode.span.path, scope_paths)
                     {
                         scored_neigh
@@ -2150,7 +2206,6 @@ pub fn build_context_pack(
             exact_list
         }
     } else {
-        let is_flow = has_flow_markers(query);
         let top_k = match level {
             ContextLevel::L1 | ContextLevel::L2 => {
                 if is_flow {
@@ -2163,8 +2218,31 @@ pub fn build_context_pack(
             ContextLevel::L4 => 18,
             ContextLevel::L0 => 0,
         };
-        search_hybrid(&db, Some(root), query, "all", top_k, scope_paths)?
+        search_hybrid(
+            &db,
+            Some(root),
+            query,
+            "all",
+            top_k,
+            scope_paths,
+            implementation_first,
+        )?
     };
+
+    if compact_navigation && candidates.len() > 4 {
+        if !candidates[..4]
+            .iter()
+            .any(|candidate| is_test_node(&candidate.node))
+        {
+            if let Some(index) = candidates
+                .iter()
+                .position(|candidate| is_test_node(&candidate.node))
+            {
+                candidates.swap(3, index);
+            }
+        }
+        candidates.truncate(4);
+    }
 
     let anchor_keys: Vec<String> = candidates
         .iter()
@@ -2176,11 +2254,23 @@ pub fn build_context_pack(
         memory::search_memory(root, Some(&db), query, &anchor_keys, 3).unwrap_or_default()
     };
 
-    let (chain, chain_files) = if level.includes_graph() && !candidates.is_empty() {
-        build_evidence_chain(&db, &candidates, scope_paths)?
+    let chain_anchor = candidates.first().filter(|candidate| {
+        level.includes_graph()
+            && (is_flow || candidate.reason == "exact_symbol")
+            && has_direct_evidence(candidate)
+            && !matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
+            && !is_test_node(&candidate.node)
+            && (!implementation_first || !is_supporting_node(&candidate.node))
+    });
+    let (chain, chain_files) = if let Some(anchor) = chain_anchor {
+        build_evidence_chain(&db, &anchor.node, scope_paths, implementation_first, query)?
     } else {
         (Vec::new(), Vec::new())
     };
+    let include_execution_edges = chain_anchor.is_some();
+    let has_test_focus = candidates
+        .iter()
+        .any(|candidate| is_test_node(&candidate.node));
 
     let mut pack = ContextPack {
         project: project_name(root),
@@ -2205,10 +2295,18 @@ pub fn build_context_pack(
 
     let mut span_dedup = SpanDeduplicator::default();
 
-    for cand in candidates {
+    for (index, cand) in candidates.into_iter().enumerate() {
         let path = cand.node.span.path.clone();
-        let (relations, relation_files) = if level.includes_graph() {
-            select_item_relations(&db, &cand.node, scope_paths)?
+        let (relations, relation_files) = if level.includes_graph()
+            && (include_execution_edges || (index == 0 && !has_test_focus))
+        {
+            select_item_relations(
+                &db,
+                &cand.node,
+                scope_paths,
+                implementation_first,
+                include_execution_edges,
+            )?
         } else {
             (Vec::new(), Vec::new())
         };
@@ -2439,7 +2537,7 @@ pub fn graph(root: &Path, options: GraphOptions) -> Result<Graph> {
         .filter(|query| !query.trim().is_empty())
     {
         seeds.extend(
-            search_hybrid(&tx, Some(root), text, "all", limit.min(40), &[])?
+            search_hybrid(&tx, Some(root), text, "all", limit.min(40), &[], false)?
                 .into_iter()
                 .map(|cand| cand.node),
         );

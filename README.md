@@ -1,4 +1,4 @@
-# CodeAtlas v0.3.2 — AI Context Operating System
+# CodeAtlas v0.3.3 — AI Context Operating System
 
 CodeAtlas is a local context, memory, and multi-agent coordination layer for **Codex, Antigravity, and Claude Code**. The desktop app, CLI, and MCP server share one Rust engine, SQLite v2 index, real `o200k_base` BPE token budgeter, and bundled offline multilingual ONNX semantic model (`multilingual-e5-small` INT8) — zero API keys or cloud calls required.
 
