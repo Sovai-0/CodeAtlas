@@ -413,7 +413,7 @@ async fn main() -> Result<()> {
 fn print_raw(text: &str) -> Result<()> {
     let mut stdout = io::stdout().lock();
     write!(stdout, "{text}")?;
-    if !text.ends_with('\n') {
+    if !text.is_empty() && !text.ends_with('\n') {
         writeln!(stdout)?;
     }
     Ok(())

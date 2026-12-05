@@ -507,3 +507,160 @@ fn v030_strict_budget_cache_freshness_chain_test_slot_and_session_dedup() {
         "Follow-up query should compress already-seen collaborator with [seen]:\n{s2_acf}"
     );
 }
+
+#[test]
+fn context_scope_applies_to_exact_targets_graph_and_small_repo_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("inside")).unwrap();
+    fs::create_dir_all(root.join("outside/inside")).unwrap();
+    fs::write(
+        root.join("inside/service.py"),
+        "from outside.storage import persist_status\n\ndef apply_status():\n    return persist_status()\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("outside/storage.py"),
+        "def persist_status():\n    return True\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("outside/inside/other.py"),
+        "def other_status():\n    return False\n",
+    )
+    .unwrap();
+    refresh(root).unwrap();
+
+    let scope = ["./inside/**".to_string()];
+    let unscoped = build_context_pack(
+        root,
+        "inside/service.py:apply_status",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(format::render_context_acf(&unscoped).contains("outside/storage.py"));
+    for query in [
+        "inside/service.py:apply_status",
+        "outside/storage.py:persist_status",
+        "",
+    ] {
+        let pack =
+            build_context_pack(root, query, ContextLevel::L2, 1200, None, None, &scope).unwrap();
+        let acf = format::render_context_acf(&pack);
+        assert!(
+            !acf.contains("outside/"),
+            "Unexpected out-of-scope reference in {acf}"
+        );
+        if query.is_empty() || query.starts_with("inside/") {
+            assert!(
+                acf.contains("inside/service.py"),
+                "Missing in-scope result in {acf}"
+            );
+        } else {
+            assert!(
+                pack.items.is_empty(),
+                "Out-of-scope exact target must not suggest a different file"
+            );
+        }
+    }
+}
+
+#[test]
+fn session_detail_upgrade_and_chain_only_disk_edit_force_fresh_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (file, code) in [
+        ("service.py", "from storage import persist_status\n\ndef apply_status():\n    return persist_status()\n"),
+        ("storage.py", "from db import finalize_status\n\ndef persist_status():\n    return finalize_status()\n"),
+        ("db.py", "def finalize_status():\n    return True\n"),
+    ] {
+        fs::write(root.join(file), code).unwrap();
+    }
+    refresh(root).unwrap();
+
+    let query = "service.py:apply_status";
+    let session = Some("trace");
+    let shallow =
+        build_context_pack(root, query, ContextLevel::L1, 1200, session, None, &[]).unwrap();
+    assert!(shallow.items.iter().all(|i| i.code_slice.is_none()));
+    let detailed =
+        build_context_pack(root, query, ContextLevel::L3, 2800, session, None, &[]).unwrap();
+    assert!(detailed.items[0]
+        .code_slice
+        .as_deref()
+        .unwrap()
+        .contains("return persist_status()"));
+    assert!(detailed
+        .items
+        .iter()
+        .skip(1)
+        .all(|item| item.code_slice.is_none()));
+    assert!(detailed.chain_files.iter().any(|(path, _)| path == "db.py"));
+    assert!(detailed
+        .items
+        .iter()
+        .all(|item| item.node.span.path != "db.py"));
+    let repeated =
+        build_context_pack(root, query, ContextLevel::L3, 2800, session, None, &[]).unwrap();
+    assert!(repeated.repeat_unchanged);
+    let larger_budget =
+        build_context_pack(root, query, ContextLevel::L3, 3000, session, None, &[]).unwrap();
+    assert!(!larger_budget.repeat_unchanged && larger_budget.items[0].code_slice.is_some());
+
+    fs::write(
+        root.join("db.py"),
+        "\n\ndef finalize_status():\n    return False\n",
+    )
+    .unwrap();
+    let edited =
+        build_context_pack(root, query, ContextLevel::L3, 3000, session, None, &[]).unwrap();
+    assert!(!edited.repeat_unchanged && edited.stale && edited.stale_files.contains("db.py"));
+
+    let map_session = Some("map");
+    let map = build_context_pack(root, "", ContextLevel::L0, 450, map_session, None, &[]).unwrap();
+    let repeated_map =
+        build_context_pack(root, "", ContextLevel::L0, 450, map_session, None, &[]).unwrap();
+    assert!(repeated_map.used_tokens <= map.used_tokens);
+}
+
+#[test]
+fn a_context_coordinate_too_large_for_the_budget_returns_a_bounded_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let folder = "Mixed9Zebra7Quartz3".repeat(7);
+    fs::create_dir_all(root.join(&folder)).unwrap();
+    let file = format!("{folder}/threshold.py");
+    fs::write(
+        root.join(file.as_str()),
+        "def threshold_example():\n    return True\n",
+    )
+    .unwrap();
+    refresh(root).unwrap();
+    let query = format!("{file}:threshold_example");
+    let session = Some("budget");
+    let full = build_context_pack(root, &query, ContextLevel::L1, 250, session, None, &[]).unwrap();
+    assert!(format::render_context_acf(&full).contains(&file));
+    for max_tokens in [60, 1, 0] {
+        let pack = build_context_pack(
+            root,
+            &query,
+            ContextLevel::L1,
+            max_tokens,
+            session,
+            None,
+            &[],
+        )
+        .unwrap();
+        let acf = format::render_context_acf(&pack);
+        assert!(pack.budget_exhausted && pack.items.is_empty());
+        assert_eq!(pack.used_tokens, atlas_core::count_tokens(&acf));
+        assert!(pack.used_tokens <= max_tokens);
+        if max_tokens == 60 {
+            assert!(acf.starts_with("[budget]"));
+        }
+    }
+}

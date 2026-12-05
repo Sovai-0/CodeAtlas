@@ -20,13 +20,26 @@ fn conf_tag(c: Confidence) -> &'static str {
 /// Renders a `ContextPack` in Atlas Compact Format (ACF), minimizing token usage via
 /// dictionary file aliases (`F1`, `F2`) and compact 1-line signatures.
 pub fn render_context_acf(pack: &ContextPack) -> String {
+    if pack.budget_exhausted {
+        return [
+            "[budget] No room for context coordinates.\n",
+            "[budget]\n",
+            "",
+        ]
+        .into_iter()
+        .find(|text| budget::count_tokens(text) <= pack.max_tokens)
+        .unwrap_or_default()
+        .into();
+    }
     let mut out = String::with_capacity(1024);
     if pack.repeat_unchanged {
         out.push_str(&format!(
             "@atlas project={} rev={} level={} stale=0 repeat=1\n",
             pack.project, pack.revision, pack.level
         ));
-        if pack.repeat_spans.is_empty() {
+        if pack.level == "L0" {
+            out.push_str("[unchanged] Same project map & revision.\n");
+        } else if pack.repeat_spans.is_empty() {
             out.push_str("[unchanged] Same query & revision; no matching targets.\n");
         } else {
             out.push_str(&format!(

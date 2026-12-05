@@ -17,15 +17,20 @@ pub struct SessionState {
     /// Node IDs already delivered to this session at `last_revision` so unchanged items aren't repeated.
     #[serde(default)]
     pub seen_nodes: Vec<String>,
-    /// Map of `node_id -> body_hash` delivered in this session for `/compact`-safe 1-line compression.
+    /// Fingerprints of the details actually delivered for each node on this revision.
     #[serde(default)]
     pub seen_node_hashes: BTreeMap<String, String>,
-    /// Normalized key of the most recent `atlas_context` query in this session.
     #[serde(default)]
-    pub last_query_norm: String,
-    /// Primary `path:start-end` coordinates from the most recent query for safe repeat responses.
+    pub(crate) last_context: Option<DeliveredContext>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct DeliveredContext {
+    pub query_key: String,
+    pub top_spans: Vec<String>,
+    pub files: BTreeSet<String>,
     #[serde(default)]
-    pub last_top_spans: Vec<String>,
+    pub used_tokens: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -90,21 +95,18 @@ pub fn record_session_watermark(
         revision,
         delivered_nodes,
         &BTreeMap::new(),
-        "",
-        &[],
+        None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn record_session_context(
+pub(crate) fn record_session_context(
     root: &Path,
     session_id: &str,
     agent: &str,
     revision: u64,
     delivered_nodes: &[String],
     delivered_hashes: &BTreeMap<String, String>,
-    query_norm: &str,
-    top_spans: &[String],
+    last_context: Option<DeliveredContext>,
 ) -> Result<()> {
     let clean_id = session_id.trim();
     if clean_id.is_empty() {
@@ -140,8 +142,7 @@ pub fn record_session_context(
             updated_at: now(),
             seen_nodes: merged_seen.into_iter().collect(),
             seen_node_hashes: merged_hashes,
-            last_query_norm: query_norm.to_string(),
-            last_top_spans: top_spans.to_vec(),
+            last_context,
         },
     );
     // Prune oldest sessions if > 60

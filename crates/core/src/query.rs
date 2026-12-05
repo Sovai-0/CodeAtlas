@@ -72,6 +72,8 @@ pub struct ContextItem {
     pub score: f64,
     pub match_source: String,
     pub relations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relation_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_slice: Option<String>,
     #[serde(default)]
@@ -106,6 +108,8 @@ pub struct ContextPack {
     pub repeat_unchanged: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeat_spans: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_exhausted: bool,
     #[serde(default)]
     pub compact_coords_only: bool,
     #[serde(default)]
@@ -547,14 +551,12 @@ fn path_in_scope(path: &str, scopes: &[String]) -> bool {
         let clean = pattern
             .trim()
             .replace('\\', "/")
+            .trim_start_matches("./")
             .trim_end_matches("/**")
             .trim_end_matches("/*")
             .trim_end_matches('/')
             .to_string();
-        clean.is_empty()
-            || path == clean
-            || path.starts_with(&format!("{clean}/"))
-            || path.contains(&clean)
+        clean.is_empty() || path == clean || path.starts_with(&format!("{clean}/"))
     })
 }
 
@@ -1206,6 +1208,7 @@ fn find_best_test_for_nodes(
     db: &Connection,
     node_ids: &[String],
     visited_paths: &[String],
+    scope_paths: &[String],
 ) -> Result<Option<(String, String, u32, String, Confidence)>> {
     // Returns (path, language, line, label, confidence)
     for nid in node_ids {
@@ -1219,7 +1222,7 @@ fn find_best_test_for_nodes(
             let is_test = edge.kind == "test"
                 || other.kind == "test"
                 || frameworks_like_test(&other.span.path);
-            if !is_test {
+            if !is_test || !path_in_scope(&other.span.path, scope_paths) {
                 continue;
             }
             let line = if edge.evidence.path == other.span.path && edge.evidence.start_line > 0 {
@@ -1274,7 +1277,10 @@ fn find_best_test_for_nodes(
                         ))
                     }) {
                         for (tpath, tline, tbody) in rows.flatten() {
-                            if frameworks_like_test(&tpath) && tbody.contains(&route_frag) {
+                            if frameworks_like_test(&tpath)
+                                && path_in_scope(&tpath, scope_paths)
+                                && tbody.contains(&route_frag)
+                            {
                                 let offset = tbody
                                     .lines()
                                     .position(|l| l.contains(&route_frag))
@@ -1300,7 +1306,11 @@ fn find_best_test_for_nodes(
     Ok(None)
 }
 
-fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
+fn select_item_relations(
+    db: &Connection,
+    node: &Node,
+    scope_paths: &[String],
+) -> Result<(Vec<String>, Vec<String>)> {
     let edges = direct_edges(
         db,
         &node.id,
@@ -1317,9 +1327,9 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
         None,
         28,
     )?;
-    let mut incoming_scored: Vec<(i32, String)> = Vec::new();
-    let mut outgoing_scored: Vec<(i32, String)> = Vec::new();
-    let mut best_test: Option<String> = None;
+    let mut incoming_scored = Vec::new();
+    let mut outgoing_scored = Vec::new();
+    let mut best_test = None;
 
     for edge in edges {
         let incoming = edge.target == node.id;
@@ -1327,7 +1337,7 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
         let Some(other) = node_by_id(db, other_id)? else {
             continue;
         };
-        if other.kind == "module" {
+        if other.kind == "module" || !path_in_scope(&other.span.path, scope_paths) {
             continue;
         }
         let is_test =
@@ -1351,9 +1361,9 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
                 } else {
                     other.name.as_str()
                 };
-                best_test = Some(format!(
-                    "~ test {}:{} {label}{conf_suffix}",
-                    other.span.path, line
+                best_test = Some((
+                    format!("~ test {}:{} {label}{conf_suffix}", other.span.path, line),
+                    other.span.path.clone(),
                 ));
             }
             continue;
@@ -1365,12 +1375,18 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
 
         let sc = edge_signal_score(&edge, node, &other, incoming);
         if incoming {
+            let line = if edge.evidence.path == other.span.path && edge.evidence.start_line > 0 {
+                edge.evidence.start_line
+            } else {
+                other.span.start_line
+            };
             incoming_scored.push((
                 sc,
                 format!(
-                    "<- {} {}:{} {}{conf_suffix}",
-                    edge.kind, other.span.path, edge.evidence.start_line, other.name
+                    "<- {} {}:{line} {}{conf_suffix}",
+                    edge.kind, other.span.path, other.name
                 ),
+                other.span.path,
             ));
         } else {
             outgoing_scored.push((
@@ -1379,6 +1395,7 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
                     "-> {} {}:{} {}{conf_suffix}",
                     edge.kind, other.span.path, other.span.start_line, other.name
                 ),
+                other.span.path,
             ));
         }
     }
@@ -1388,22 +1405,19 @@ fn select_item_relations(db: &Connection, node: &Node) -> Result<Vec<String>> {
     incoming_scored.dedup_by(|a, b| a.1 == b.1);
     outgoing_scored.dedup_by(|a, b| a.1 == b.1);
 
-    let mut out = Vec::with_capacity(5);
-    for (_, s) in incoming_scored.into_iter().take(2) {
-        out.push(s);
-    }
-    for (_, s) in outgoing_scored.into_iter().take(2) {
-        out.push(s);
-    }
-    if let Some(t) = best_test {
-        out.push(t);
-    }
-    Ok(out)
+    Ok(incoming_scored
+        .into_iter()
+        .take(2)
+        .chain(outgoing_scored.into_iter().take(2))
+        .map(|(_, relation, path)| (relation, path))
+        .chain(best_test)
+        .unzip())
 }
 
 fn build_evidence_chain(
     db: &Connection,
     candidates: &[RankedCandidate],
+    scope_paths: &[String],
 ) -> Result<(Vec<String>, Vec<(String, String)>)> {
     // Pick the best architectural anchor among high-scoring candidates (preferring substantive
     // multi-line handlers/services connected to routes/actions/DB over 3-line utility helpers).
@@ -1473,7 +1487,7 @@ fn build_evidence_chain(
         )?;
         let mut best_in: Option<(i32, Node, Edge)> = None;
         for edge in in_edges {
-            if visited.contains(&edge.source) {
+            if visited.contains(&edge.source) || !path_in_scope(&edge.evidence.path, scope_paths) {
                 continue;
             }
             let Some(caller) = node_by_id(db, &edge.source)? else {
@@ -1481,6 +1495,7 @@ fn build_evidence_chain(
             };
             if matches!(caller.kind.as_str(), "file" | "module")
                 || frameworks_like_test(&caller.span.path)
+                || !path_in_scope(&caller.span.path, scope_paths)
             {
                 continue;
             }
@@ -1530,7 +1545,7 @@ fn build_evidence_chain(
         )?;
         let mut best_out: Option<(i32, Node, Edge)> = None;
         for edge in out_edges {
-            if visited.contains(&edge.target) {
+            if visited.contains(&edge.target) || !path_in_scope(&edge.evidence.path, scope_paths) {
                 continue;
             }
             let Some(callee) = node_by_id(db, &edge.target)? else {
@@ -1538,6 +1553,7 @@ fn build_evidence_chain(
             };
             if matches!(callee.kind.as_str(), "file" | "module")
                 || frameworks_like_test(&callee.span.path)
+                || !path_in_scope(&callee.span.path, scope_paths)
             {
                 continue;
             }
@@ -1572,6 +1588,7 @@ fn build_evidence_chain(
     if !upstream_hops.is_empty() || !downstream_hops.is_empty() {
         let mut segments = Vec::new();
         for (u_node, ev_path, ev_line, conf) in &upstream_hops {
+            files.push((ev_path.clone(), String::new()));
             chain_ids.push(u_node.id.clone());
             let inf = if *conf == Confidence::Inferred {
                 " ?inferred"
@@ -1589,6 +1606,7 @@ fn build_evidence_chain(
             anchor.span.path, anchor.span.start_line, anchor.name
         ));
         for (d_node, ev_path, ev_line, conf) in &downstream_hops {
+            files.push((ev_path.clone(), String::new()));
             chain_ids.push(d_node.id.clone());
             let inf = if *conf == Confidence::Inferred {
                 " ?inferred"
@@ -1602,6 +1620,7 @@ fn build_evidence_chain(
         }
         lines.push(segments.join(" -> "));
     } else {
+        files.clear();
         chain_ids.push(anchor.id.clone());
     }
 
@@ -1610,11 +1629,14 @@ fn build_evidence_chain(
         if !chain_ids.contains(&c.node.id) {
             chain_ids.push(c.node.id.clone());
         }
-        files.push((c.node.span.path.clone(), c.node.language.clone()));
     }
-    let visited_paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let visited_paths: Vec<String> = files
+        .iter()
+        .map(|(p, _)| p.clone())
+        .chain(candidates.iter().take(3).map(|c| c.node.span.path.clone()))
+        .collect();
     if let Some((tpath, tlang, tline, tlabel, tconf)) =
-        find_best_test_for_nodes(db, &chain_ids, &visited_paths)?
+        find_best_test_for_nodes(db, &chain_ids, &visited_paths, scope_paths)?
     {
         files.push((tpath.clone(), tlang));
         let inf = if tconf == Confidence::Inferred {
@@ -1628,31 +1650,42 @@ fn build_evidence_chain(
     Ok((lines, files))
 }
 
-fn refresh_pack_staleness(root: &Path, db: &Connection, pack: &mut ContextPack) -> Result<()> {
-    let mut checked: BTreeMap<String, bool> = BTreeMap::new();
-    let mut stale_set = BTreeSet::new();
-    let all_paths: Vec<String> = pack
-        .items
+fn referenced_files(pack: &ContextPack) -> BTreeSet<String> {
+    pack.items
         .iter()
-        .map(|i| i.node.span.path.clone())
-        .chain(pack.chain_files.iter().map(|(p, _)| p.clone()))
-        .collect();
-    for path in all_paths {
-        let s = if let Some(&prev) = checked.get(&path) {
-            prev
-        } else {
-            let st =
-                stored_file(db, &path)?.is_some_and(|(_, _, hash)| is_stale(root, &path, &hash));
-            checked.insert(path.clone(), st);
-            st
-        };
-        if s {
-            stale_set.insert(path);
+        .flat_map(|item| std::iter::once(&item.node.span.path).chain(&item.relation_files))
+        .chain(pack.chain_files.iter().map(|(path, _)| path))
+        .cloned()
+        .collect()
+}
+
+fn indexed_hash(db: &Connection, path: &str) -> Result<Option<String>> {
+    let mut stmt = db.prepare_cached("SELECT hash FROM files WHERE path = ?1")?;
+    Ok(stmt.query_row([path], |row| row.get(0)).optional()?)
+}
+
+fn refresh_pack_staleness(root: &Path, db: &Connection, pack: &mut ContextPack) -> Result<()> {
+    pack.stale_files.clear();
+    for path in referenced_files(pack) {
+        if indexed_hash(db, &path)?.is_some_and(|hash| is_stale(root, &path, &hash)) {
+            pack.stale_files.insert(path);
         }
     }
-    pack.stale = !stale_set.is_empty();
-    pack.stale_files = stale_set;
+    pack.stale = !pack.stale_files.is_empty();
     Ok(())
+}
+
+fn exhaust_pack_budget(pack: &mut ContextPack) {
+    *pack = ContextPack {
+        project: std::mem::take(&mut pack.project),
+        revision: pack.revision,
+        level: std::mem::take(&mut pack.level),
+        max_tokens: pack.max_tokens,
+        stale: pack.stale,
+        budget_exhausted: true,
+        ..ContextPack::default()
+    };
+    pack.used_tokens = budget::count_tokens(&format::render_context_acf(pack));
 }
 
 /// Guarantees `count_tokens(render_context_acf(pack)) <= max_tokens` by shedding lower-priority
@@ -1662,6 +1695,19 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
     let mut cur = measure(pack);
     if cur <= max_tokens {
         pack.used_tokens = cur;
+        return;
+    }
+
+    if pack.repeat_unchanged {
+        while pack.repeat_spans.len() > 1 && cur > max_tokens {
+            pack.repeat_spans.pop();
+            cur = measure(pack);
+        }
+        if cur <= max_tokens {
+            pack.used_tokens = cur;
+        } else {
+            exhaust_pack_budget(pack);
+        }
         return;
     }
 
@@ -1734,8 +1780,10 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
                 .rposition(|r| !r.starts_with("~ test"))
             {
                 pack.items[idx].relations.remove(pos);
+                pack.items[idx].relation_files.remove(pos);
             } else {
                 pack.items[idx].relations.pop();
+                pack.items[idx].relation_files.pop();
             }
             cur = measure(pack);
         }
@@ -1767,6 +1815,7 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
     }
     while !pack.items.is_empty() && !pack.items[0].relations.is_empty() && cur > max_tokens {
         pack.items[0].relations.pop();
+        pack.items[0].relation_files.pop();
         cur = measure(pack);
     }
     // L0 fallback trimming if level == L0 with tiny budget
@@ -1778,7 +1827,24 @@ fn enforce_pack_budget(pack: &mut ContextPack, max_tokens: usize) {
         pack.modules.pop();
         cur = measure(pack);
     }
-    pack.used_tokens = cur;
+    if cur <= max_tokens {
+        pack.used_tokens = cur;
+    } else {
+        exhaust_pack_budget(pack);
+    }
+}
+
+fn focus_fingerprint(item: &ContextItem, detail_key: &str) -> String {
+    let mut hash = blake3::Hasher::new();
+    for part in std::iter::once(detail_key)
+        .chain(item.node.metadata.get("body_hash").map(String::as_str))
+        .chain(item.relations.iter().map(String::as_str))
+        .chain(item.code_slice.as_deref())
+    {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finalize().to_hex().to_string()
 }
 
 /// Primary v0.3+ progressive context builder supporting L0..L4, strict end-to-end BPE token budgeting,
@@ -1794,48 +1860,40 @@ pub fn build_context_pack(
 ) -> Result<ContextPack> {
     let db = database(root)?;
     let rev = index::last_change(&db)?.context("Index is not ready")?;
-    let max_tokens = max_tokens.clamp(60, 100_000);
+    let max_tokens = max_tokens.min(100_000);
     let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
-    let query_norm = format!(
-        "{}:{}:{}",
-        level.as_str(),
-        scope_paths.join(","),
-        query.trim().to_lowercase()
-    );
+    let detail_key = serde_json::to_string(&(level.as_str(), max_tokens, scope_paths))?;
+    let query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
 
     let prev_session = clean_sid.and_then(|sid| delta::get_session(root, sid).ok().flatten());
 
     // Fast path for identical repeat query in the same session & revision when files are fresh
     if since_rev.is_none() {
-        if let Some(prev) = &prev_session {
-            if prev.last_revision == rev.revision && prev.last_query_norm == query_norm {
-                let any_stale = prev.last_top_spans.iter().any(|sp| {
-                    let p = sp.split(':').next().unwrap_or("");
-                    stored_file(&db, p)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|(_, _, h)| is_stale(root, p, &h))
-                });
-                if !any_stale {
-                    let mut repeat_pack = ContextPack {
-                        project: project_name(root),
-                        revision: rev.revision,
-                        level: level.as_str().into(),
-                        max_tokens,
-                        used_tokens: 0,
-                        stale: false,
-                        repeat_unchanged: true,
-                        repeat_spans: prev.last_top_spans.clone(),
-                        ..ContextPack::default()
-                    };
-                    while repeat_pack.repeat_spans.len() > 1
-                        && budget::count_tokens(&format::render_context_acf(&repeat_pack))
-                            > max_tokens
-                    {
-                        repeat_pack.repeat_spans.pop();
-                    }
-                    repeat_pack.used_tokens =
-                        budget::count_tokens(&format::render_context_acf(&repeat_pack));
+        if let Some(last) = prev_session
+            .as_ref()
+            .filter(|prev| prev.last_revision == rev.revision)
+            .and_then(|prev| prev.last_context.as_ref())
+            .filter(|last| last.query_key == query_key)
+        {
+            let mut any_stale = false;
+            for path in &last.files {
+                if indexed_hash(&db, path)?.is_some_and(|hash| is_stale(root, path, &hash)) {
+                    any_stale = true;
+                    break;
+                }
+            }
+            if !any_stale {
+                let mut repeat_pack = ContextPack {
+                    project: project_name(root),
+                    revision: rev.revision,
+                    level: level.as_str().into(),
+                    max_tokens,
+                    repeat_unchanged: true,
+                    repeat_spans: last.top_spans.clone(),
+                    ..ContextPack::default()
+                };
+                enforce_pack_budget(&mut repeat_pack, max_tokens);
+                if !repeat_pack.budget_exhausted && repeat_pack.used_tokens < last.used_tokens {
                     return Ok(repeat_pack);
                 }
             }
@@ -1844,14 +1902,7 @@ pub fn build_context_pack(
 
     // Check SQLite query cache when session-specific state isn't requested
     let use_cache = clean_sid.is_none() && since_rev.is_none();
-    let cache_key = format!(
-        "{}:{}:{}:{}:{}",
-        rev.revision,
-        level.as_str(),
-        max_tokens,
-        query.trim(),
-        scope_paths.join(",")
-    );
+    let cache_key = format!("context-v2:{}:{query_key}", rev.revision);
     let cache_hash = blake3::hash(cache_key.as_bytes()).to_hex().to_string();
     if use_cache {
         if let Ok(Some(cached_json)) = db
@@ -1891,7 +1942,8 @@ pub fn build_context_pack(
     };
 
     // Auto-delta if session previously observed an older revision
-    let auto_delta = if since_rev.is_some() || prev_session.is_some() {
+    // Delta reports describe the whole project. A scoped source query must not attach one.
+    let auto_delta = if scope_paths.is_empty() && (since_rev.is_some() || prev_session.is_some()) {
         delta::compute_delta(root, since_rev, clean_sid)
             .ok()
             .filter(|d| d.session_verified && !d.up_to_date)
@@ -1903,18 +1955,27 @@ pub fn build_context_pack(
         let ov = overview_from(root, &db)?;
         let mut ep_stmt = db.prepare(
             "SELECT name, path, start_line FROM nodes
-             WHERE kind IN ('route', 'api_route', 'entry_point') ORDER BY path, start_line LIMIT 15",
+             WHERE kind IN ('route', 'api_route', 'entry_point') ORDER BY path, start_line",
         )?;
-        let entry_points = ep_stmt
-            .query_map([], |r| {
-                Ok(format!(
-                    "{} ({}:{})",
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, u32>(2)?
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = ep_stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, u32>(2)?,
+            ))
+        })?;
+        let mut entry_points = Vec::new();
+        let mut entry_files = BTreeSet::new();
+        for row in rows {
+            let (name, path, line) = row?;
+            if path_in_scope(&path, scope_paths) {
+                entry_points.push(format!("{name} ({path}:{line})"));
+                entry_files.insert(path);
+                if entry_points.len() == 15 {
+                    break;
+                }
+            }
+        }
         let memories = memory::search_memory(root, Some(&db), query, &[], 3).unwrap_or_default();
         let mut pack = ContextPack {
             project: project_name(root),
@@ -1926,14 +1987,24 @@ pub fn build_context_pack(
             small_repo_complete: ov.files <= 12,
             languages: ov.languages,
             entry_points,
-            modules: ov.modules,
+            modules: if scope_paths.is_empty() {
+                ov.modules
+            } else {
+                Vec::new()
+            },
             conventions,
             memories,
             auto_delta,
             ..ContextPack::default()
         };
         enforce_pack_budget(&mut pack, max_tokens);
-        if let Some(sid) = clean_sid {
+        if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
+            let last_context = since_rev.is_none().then_some(delta::DeliveredContext {
+                query_key,
+                top_spans: Vec::new(),
+                files: entry_files,
+                used_tokens: pack.used_tokens,
+            });
             let _ = delta::record_session_context(
                 root,
                 sid,
@@ -1941,8 +2012,7 @@ pub fn build_context_pack(
                 rev.revision,
                 &[],
                 &BTreeMap::new(),
-                &query_norm,
-                &[],
+                last_context,
             );
         }
         return Ok(pack);
@@ -1953,30 +2023,37 @@ pub fn build_context_pack(
     let small_repo = rev.files > 0 && rev.files <= 10 && query.trim().is_empty();
     let trimmed_q = query.trim().trim_start_matches("./").replace('\\', "/");
     let single_token_q = !trimmed_q.is_empty() && !trimmed_q.contains(char::is_whitespace);
+    let exact_target = if single_token_q && trimmed_q.contains(['/', ':', '#']) {
+        resolve_node(&db, &trimmed_q).ok()
+    } else {
+        None
+    };
 
     let candidates: Vec<RankedCandidate> = if small_repo {
         let mut stmt = db.prepare(
             "SELECT data FROM nodes WHERE kind NOT IN ('module', 'external_dependency')
-             ORDER BY path, start_line LIMIT 24",
+             ORDER BY path, start_line",
         )?;
-        let nodes = stmt
-            .query_map([], row_json::<Node>)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        nodes
-            .into_iter()
-            .map(|n| RankedCandidate {
-                evidence_line: n.span.start_line,
-                node: n,
-                score: 1.0,
-                reason: "repo_map".into(),
-            })
-            .collect()
-    } else if single_token_q
-        && (trimmed_q.contains('/') || trimmed_q.contains(':') || trimmed_q.contains('#'))
-        && resolve_node(&db, &trimmed_q).is_ok()
-    {
-        let resolved = resolve_node(&db, &trimmed_q)?;
-        if resolved.kind == "file" {
+        let mut map = Vec::new();
+        for row in stmt.query_map([], row_json::<Node>)? {
+            let node = row?;
+            if path_in_scope(&node.span.path, scope_paths) {
+                map.push(RankedCandidate {
+                    evidence_line: node.span.start_line,
+                    node,
+                    score: 1.0,
+                    reason: "repo_map".into(),
+                });
+                if map.len() == 24 {
+                    break;
+                }
+            }
+        }
+        map
+    } else if let Some(resolved) = exact_target {
+        if !path_in_scope(&resolved.span.path, scope_paths) {
+            Vec::new()
+        } else if resolved.kind == "file" {
             let syms = nodes_in_file(&db, &resolved.span.path, 8)?;
             if syms.is_empty() {
                 vec![RankedCandidate {
@@ -2070,7 +2147,7 @@ pub fn build_context_pack(
     };
 
     let (chain, chain_files) = if level.includes_graph() && !candidates.is_empty() {
-        build_evidence_chain(&db, &candidates)?
+        build_evidence_chain(&db, &candidates, scope_paths)?
     } else {
         (Vec::new(), Vec::new())
     };
@@ -2097,49 +2174,19 @@ pub fn build_context_pack(
         .map(|p| &p.seen_node_hashes);
 
     let mut span_dedup = SpanDeduplicator::default();
-    let mut stale_by_path: BTreeMap<String, bool> = BTreeMap::new();
-    let mut delivered_ids = Vec::new();
-    let mut delivered_hashes = BTreeMap::new();
 
     for cand in candidates {
         let path = cand.node.span.path.clone();
-        let file_stale = if let Some(&s) = stale_by_path.get(&path) {
-            s
+        let (relations, relation_files) = if level.includes_graph() {
+            select_item_relations(&db, &cand.node, scope_paths)?
         } else {
-            let s =
-                stored_file(&db, &path)?.is_some_and(|(_, _, hash)| is_stale(root, &path, &hash));
-            stale_by_path.insert(path.clone(), s);
-            s
-        };
-
-        let cur_body_hash = cand
-            .node
-            .metadata
-            .get("body_hash")
-            .cloned()
-            .unwrap_or_default();
-        let (seen_unchanged, updated_since_seen) = if let Some(hmap) = prev_hashes {
-            if let Some(old_h) = hmap.get(&cand.node.id) {
-                if !file_stale && !cur_body_hash.is_empty() && old_h == &cur_body_hash {
-                    (true, false)
-                } else {
-                    (false, true)
-                }
-            } else {
-                (false, false)
-            }
-        } else {
-            (false, false)
-        };
-
-        let relations = if level.includes_graph() && !seen_unchanged {
-            select_item_relations(&db, &cand.node)?
-        } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
 
         let mut code_slice = None;
-        if level.includes_code() && !seen_unchanged {
+        // An exact L3 lookup asks for this symbol's code. Neighbours still provide
+        // navigable coordinates without repeating their bodies in the same response.
+        if level.includes_code() && !(level == ContextLevel::L3 && cand.reason == "direct_flow") {
             let start = cand.node.span.start_line.max(1);
             let max_lines = if level == ContextLevel::L4 { 120 } else { 36 };
             let end = cand
@@ -2160,34 +2207,66 @@ pub fn build_context_pack(
             score: cand.score,
             match_source: cand.reason,
             relations,
+            relation_files,
             code_slice,
-            seen_unchanged,
-            updated_since_seen,
+            seen_unchanged: false,
+            updated_since_seen: false,
         });
     }
 
     refresh_pack_staleness(root, &db, &mut pack)?;
-    enforce_pack_budget(&mut pack, max_tokens);
-
-    for item in &pack.items {
-        delivered_ids.push(item.node.id.clone());
-        if let Some(bh) = item.node.metadata.get("body_hash") {
-            delivered_hashes.insert(item.node.id.clone(), bh.clone());
+    if let Some(previous) = prev_hashes {
+        for item in &mut pack.items {
+            let Some(old) = previous.get(&item.node.id) else {
+                continue;
+            };
+            let item_stale = pack.stale_files.contains(&item.node.span.path)
+                || item
+                    .relation_files
+                    .iter()
+                    .any(|path| pack.stale_files.contains(path));
+            item.updated_since_seen = item_stale;
+            if !item_stale && *old == focus_fingerprint(item, &detail_key) {
+                item.seen_unchanged = true;
+                item.relations.clear();
+                item.code_slice = None;
+            }
         }
     }
-    let top_spans: Vec<String> = pack
-        .items
-        .iter()
-        .take(4)
-        .map(|i| {
-            format!(
-                "{}:{}-{}",
-                i.node.span.path, i.node.span.start_line, i.node.span.end_line
-            )
-        })
-        .collect();
+    enforce_pack_budget(&mut pack, max_tokens);
 
-    if let Some(sid) = clean_sid {
+    if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
+        let delivered_ids: Vec<String> =
+            pack.items.iter().map(|item| item.node.id.clone()).collect();
+        let delivered_hashes = pack
+            .items
+            .iter()
+            .filter(|item| {
+                !pack.stale
+                    && !pack.compact_coords_only
+                    && !item.seen_unchanged
+                    && (!pack.omit_docs || !item.node.metadata.contains_key("doc"))
+            })
+            .map(|item| (item.node.id.clone(), focus_fingerprint(item, &detail_key)))
+            .collect();
+        let last_context = if !pack.stale && since_rev.is_none() {
+            Some(delta::DeliveredContext {
+                query_key,
+                top_spans: pack
+                    .items
+                    .iter()
+                    .take(4)
+                    .map(|item| {
+                        let span = &item.node.span;
+                        format!("{}:{}-{}", span.path, span.start_line, span.end_line)
+                    })
+                    .collect(),
+                files: referenced_files(&pack),
+                used_tokens: pack.used_tokens,
+            })
+        } else {
+            None
+        };
         let _ = delta::record_session_context(
             root,
             sid,
@@ -2195,10 +2274,9 @@ pub fn build_context_pack(
             rev.revision,
             &delivered_ids,
             &delivered_hashes,
-            &query_norm,
-            &top_spans,
+            last_context,
         );
-    } else if use_cache && !pack.stale && !pack.compact_coords_only {
+    } else if use_cache && !pack.stale && !pack.compact_coords_only && !pack.budget_exhausted {
         if let Ok(rw_db) = Connection::open(index_dir(root).join("index.db")) {
             if let Ok(payload) = serde_json::to_string(&pack) {
                 let _ = rw_db.execute(

@@ -1,4 +1,4 @@
-# CodeAtlas v0.3.0 Integration Contract
+# CodeAtlas v0.3.1 Integration Contract
 
 The Rust workspace uses `atlas-contract` (`SCHEMA_VERSION = 2`) for persisted per-file facts and graph DTOs. All paths in facts use forward slashes and are project-relative. Lines are one-based, inclusive. Node IDs stay stable when lines move. Symbol nodes carry `signature`, `doc`, `sig_hash`, and `body_hash` metadata so AST-level symbol diffs and semantic embeddings avoid recomputation when line numbers shift.
 
