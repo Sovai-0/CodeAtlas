@@ -40,10 +40,6 @@ pattern!(
     r"^\s*(?:model|view)\s+([A-Za-z_][A-Za-z_0-9]*)\s*\{"
 );
 pattern!(
-    PRISMA_USE,
-    r"\b(?:prisma|db)\.([A-Za-z_][A-Za-z_0-9]*)\.(findMany|findUnique|findFirst|createMany|create|updateMany|update|upsert|deleteMany|delete|count|aggregate|groupBy)\s*\("
-);
-pattern!(
     SQL_TABLE,
     r#"(?i)\bCREATE\s+(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?["]?([A-Za-z_][A-Za-z_0-9]*)["]?"#
 );
@@ -152,12 +148,6 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                 let ev_name = format!("event:{}", &found[1]);
                 add_once(builder, "event", &ev_name, line);
                 builder.add_reference(&owner, &ev_name, "references", builder.span(line, line));
-            }
-            for found in PRISMA_USE.captures_iter(code) {
-                let evidence = builder.span(line, line);
-                let owner = owner_at(builder, line);
-                builder.add_reference(&owner, &found[1], KIND_DATABASE, evidence.clone());
-                builder.add_reference(&owner, &found[1], KIND_DATAFLOW, evidence);
             }
         }
         if matches!(language.as_str(), "Prisma" | "GDScript") {

@@ -16,7 +16,7 @@ pub use index::{update, Change, Config, IndexJob, Progress, SymbolChanges};
 pub use query::{
     benchmark, build_context_pack, changes, context, get_node, graph, inspect_flow, metrics,
     overview, related, search, search_filtered, source, BenchmarkCase, ContextItem, ContextPack,
-    GraphOptions, Hit, Relation,
+    ContextSession, GraphOptions, Hit, Relation,
 };
 
 use anyhow::{bail, Context, Result};

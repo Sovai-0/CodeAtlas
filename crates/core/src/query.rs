@@ -4,14 +4,14 @@ use crate::{
     source_path, Change, Config,
 };
 use anyhow::{bail, Context, Result};
-use atlas_contract::{Confidence, Edge, Graph, Node, Reference, Span, GRAPH_KINDS};
+use atlas_contract::{Confidence, DataOperation, Edge, Graph, Node, Reference, Span, GRAPH_KINDS};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -64,6 +64,8 @@ pub struct ContextResult {
     pub revision: u64,
     pub indexed_at: u64,
     pub stale: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_spans: Vec<Span>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact_target: Option<CompactTarget>,
 }
@@ -79,6 +81,8 @@ pub struct ContextItem {
     pub node: Node,
     pub score: f64,
     pub match_source: String,
+    #[serde(default)]
+    pub evidence_line: u32,
     pub relations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relation_files: Vec<String>,
@@ -112,6 +116,10 @@ pub struct ContextPack {
     pub chain: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chain_files: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_spans: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_evidence: Option<String>,
     #[serde(default)]
     pub repeat_unchanged: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -509,6 +517,48 @@ fn add_token(tokens: &mut Vec<String>, token: &str) {
     }
 }
 
+fn navigation_terms(words: &[String]) -> Vec<String> {
+    if words.iter().filter(|word| !word.is_ascii()).count() * 2 <= words.len() {
+        return words.to_vec();
+    }
+    const CODE_TERMS: &[(&str, &str)] = &[
+        ("отмен", "cancel"),
+        ("брон", "book"),
+        ("ссыл", "link"),
+        ("статус", "status"),
+        ("клиент", "customer"),
+        ("сесс", "session"),
+        ("истеч", "expir"),
+        ("истёк", "expir"),
+        ("истек", "expir"),
+        ("сотруд", "staff"),
+        ("страниц", "page"),
+        ("защищ", "protect"),
+        ("актор", "actor"),
+        ("загруз", "load"),
+        ("провер", "validat"),
+        ("свеж", "fresh"),
+        ("устар", "stale"),
+        ("кэш", "cache"),
+        ("кеш", "cache"),
+        ("файл", "file"),
+        ("повтор", "repeat"),
+    ];
+    let mut expanded = Vec::new();
+    for word in words {
+        if let Some((_, alias)) = CODE_TERMS
+            .iter()
+            .find(|(prefix, _)| word.starts_with(prefix))
+        {
+            add_token(&mut expanded, alias);
+        }
+    }
+    for word in words {
+        add_token(&mut expanded, word);
+    }
+    expanded
+}
+
 /// Algorithmic morphological stemmer for FTS5 prefix queries: strips standard Russian/Cyrillic
 /// inflection suffixes while preserving root stems (`бронирования` -> `бронирован`, `сотрудником` -> `сотрудник`,
 /// `заявке` -> `заявк`, `отмена` -> `отмен`, `базы` -> `баз`), leaving ASCII/code identifiers intact.
@@ -551,6 +601,7 @@ struct RankedCandidate {
     score: f64,
     reason: String,
     evidence_line: u32,
+    lexical_terms: usize,
 }
 
 fn path_in_scope(path: &str, scopes: &[String]) -> bool {
@@ -595,6 +646,7 @@ fn search_hybrid(
     if implementation_first && asks_for_tests {
         words.retain(|word| !is_test_term(word));
     }
+    let lexical_words = navigation_terms(&words);
     let lower = normalized.to_lowercase();
     let rrf_k = 30.0f64;
 
@@ -602,6 +654,8 @@ fn search_hybrid(
     let mut rrf_scores: BTreeMap<String, f64> = BTreeMap::new();
     let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
     let mut line_hints: BTreeMap<String, u32> = BTreeMap::new();
+    let mut lexical_terms = BTreeMap::new();
+    let mut diagnostic_anchors = BTreeSet::new();
 
     let symbol_only = mode.eq_ignore_ascii_case("symbol");
     let semantic_only = mode.eq_ignore_ascii_case("semantic");
@@ -672,7 +726,7 @@ fn search_hybrid(
                 AND kind NOT IN ('file','module')
               ORDER BY (name = ?1 COLLATE NOCASE) DESC, (kind = 'test') ASC, length(name), path LIMIT 10",
         )?;
-        for word in words.iter().take(8) {
+        for word in lexical_words.iter().take(8) {
             if word.chars().count() < 3 {
                 continue;
             }
@@ -703,7 +757,7 @@ fn search_hybrid(
 
     // --- Signal 2: AST-Aware FTS5 BM25 Search (with Cyrillic morphological prefix stems) ---
     if !semantic_only && !symbol_only && !words.is_empty() {
-        let stems: Vec<String> = words
+        let stems: Vec<String> = lexical_words
             .iter()
             .filter(|w| {
                 !matches!(
@@ -713,7 +767,11 @@ fn search_hybrid(
             })
             .map(|w| fts_stem(w))
             .collect();
-        let active_stems = if stems.is_empty() { &words } else { &stems };
+        let active_stems = if stems.is_empty() {
+            &lexical_words
+        } else {
+            &stems
+        };
         // Try strict AND match when <= 3 focused terms; supplement with OR ranked by multi-stem overlap
         let and_query = active_stems
             .iter()
@@ -739,6 +797,38 @@ fn search_hybrid(
         )?;
 
         let mut fts_rows = Vec::new();
+        let diagnostic = diagnostic_terms(query);
+        if !diagnostic.is_empty() {
+            let predicate = diagnostic
+                .iter()
+                .map(|term| format!("\"{term}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let subjects = lexical_words
+                .iter()
+                .filter(|word| matches!(word.as_str(), "session" | "cache" | "token"))
+                .map(|word| format!("\"{word}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let predicate = if subjects.is_empty() {
+                predicate
+            } else {
+                format!("({predicate}) AND ({subjects})")
+            };
+            if let Ok(rows) = fts_stmt.query_map(params![predicate, limit * 3], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    fts_rows.push((row, 0.85));
+                }
+            }
+        }
         if active_stems.len() >= 2 && active_stems.len() <= 4 {
             if let Ok(rows) = fts_stmt.query_map(params![and_query, limit * 3], |r| {
                 Ok((
@@ -754,7 +844,7 @@ fn search_hybrid(
                 }
             }
         }
-        if fts_rows.len() < limit * 2 {
+        {
             if let Ok(rows) = fts_stmt.query_map(params![or_query, limit * 6], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -777,18 +867,21 @@ fn search_hybrid(
             )
         });
 
+        let mut best_fts: BTreeMap<String, (f64, u32, usize)> = BTreeMap::new();
         for (rank, ((nid, path, start_line, _bm25, body), mult)) in fts_rows.into_iter().enumerate()
         {
             if !path_in_scope(&path, scope_paths) {
                 continue;
             }
-            let best_offset = body
+            let (best_offset, line_matches) = body
                 .lines()
                 .enumerate()
-                .max_by_key(|(_, line)| count_terms(line, active_stems))
-                .filter(|(_, line)| count_terms(line, active_stems) > 0)
-                .map_or(0u32, |(idx, _)| idx as u32);
-            let target_line = start_line + best_offset;
+                .map(|(idx, line)| (idx as u32, count_terms(line, active_stems)))
+                .max_by_key(|(idx, matches)| (*matches, std::cmp::Reverse(*idx)))
+                .unwrap_or_default();
+            let guard_offset =
+                diagnostic_guard_in_text(&body, diagnostic).map(|offset| offset as u32);
+            let target_line = start_line + guard_offset.unwrap_or(best_offset);
 
             let node_opt = if !nid.starts_with("file:") {
                 if let Some(cached) = node_cache.get(&nid) {
@@ -821,13 +914,37 @@ fn search_hybrid(
             let stem_hits = count_terms(&combined_hay, active_stems);
             let multi_stem_boost = 1.0 + (stem_hits.saturating_sub(1) as f64) * 0.65;
             let path_overlap = count_terms(&searchable(&path), active_stems) as f64 * 0.18;
+            let diagnostic_bonus = if guard_offset.is_some() && !is_test && node.kind != "file" {
+                if !is_supporting_node(&node) {
+                    diagnostic_anchors.insert(node.id.clone());
+                }
+                0.046 + 0.012 * lexical_overlap(&node.name, &lexical_words) as f64
+            } else {
+                0.0
+            };
             let contrib = ((mult * multi_stem_boost * test_factor * doc_factor)
                 + path_overlap * doc_factor)
-                / (rrf_k + rank as f64 + 1.0);
-            *rrf_scores.entry(node.id.clone()).or_default() += contrib;
-            sources.entry(node.id.clone()).or_default().insert("bm25");
-            line_hints.entry(node.id.clone()).or_insert(target_line);
+                / (rrf_k + rank as f64 + 1.0)
+                + diagnostic_bonus;
+            let line = if line_matches == 0 && guard_offset.is_none() {
+                node.span.start_line
+            } else {
+                target_line.clamp(node.span.start_line, node.span.end_line)
+            };
+            let strength = stem_hits.max(2 * usize::from(guard_offset.is_some()));
+            let best = best_fts
+                .entry(node.id.clone())
+                .or_insert((contrib, line, strength));
+            if contrib > best.0 || (contrib == best.0 && line < best.1) {
+                *best = (contrib, line, strength);
+            }
             node_cache.insert(node.id.clone(), node);
+        }
+        for (id, (contrib, line, terms)) in best_fts {
+            *rrf_scores.entry(id.clone()).or_default() += contrib;
+            sources.entry(id.clone()).or_default().insert("bm25");
+            line_hints.insert(id.clone(), line);
+            lexical_terms.insert(id, terms);
         }
     }
 
@@ -904,6 +1021,7 @@ fn search_hybrid(
         let mut top_seeds: Vec<(String, f64)> =
             rrf_scores.iter().map(|(k, v)| (k.clone(), *v)).collect();
         top_seeds.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut boosts = BTreeMap::<String, f64>::new();
         for (seed_id, seed_score) in top_seeds.into_iter().take(5) {
             let edges = direct_edges(
                 db,
@@ -936,7 +1054,8 @@ fn search_hybrid(
                 {
                     continue;
                 }
-                *rrf_scores.entry(neighbor.id.clone()).or_default() += seed_score * 0.22;
+                let boost = boosts.entry(neighbor.id.clone()).or_default();
+                *boost = boost.max(seed_score * 0.22);
                 sources
                     .entry(neighbor.id.clone())
                     .or_default()
@@ -946,6 +1065,9 @@ fn search_hybrid(
                     .or_insert(neighbor.span.start_line);
                 node_cache.insert(neighbor.id.clone(), neighbor);
             }
+        }
+        for (id, boost) in boosts {
+            *rrf_scores.entry(id).or_default() += boost;
         }
     }
 
@@ -1002,6 +1124,7 @@ fn search_hybrid(
                     score: norm_score,
                     reason: tags.join("+"),
                     evidence_line: line,
+                    lexical_terms: lexical_terms.get(&id).copied().unwrap_or(0),
                 },
             ))
         })
@@ -1022,6 +1145,14 @@ fn search_hybrid(
     } else {
         None
     };
+    let verification_anchor = implementation_first
+        .then(|| {
+            ranked
+                .iter()
+                .find(|(_, c)| diagnostic_anchors.contains(&c.node.id))
+                .cloned()
+        })
+        .flatten();
     let mut filtered = budget::apply_relevance_cutoff(
         ranked,
         0.44,
@@ -1030,6 +1161,18 @@ fn search_hybrid(
         |c| c.node.id.as_str(),
         |c| c.node.span.path.as_str(),
     );
+    if let Some(guard) = verification_anchor {
+        let first_guard = filtered
+            .iter()
+            .position(|(_, c)| c.node.id == guard.1.node.id);
+        if limit >= 3 && first_guard.is_none_or(|index| index >= 3) {
+            if let Some(index) = first_guard {
+                filtered.remove(index);
+            }
+            filtered.insert(2.min(filtered.len()), guard);
+            filtered.truncate(limit);
+        }
+    }
     if let Some(test) = verification_candidate {
         if limit > 1
             && !filtered
@@ -1080,10 +1223,10 @@ fn is_supporting_node(node: &Node) -> bool {
 }
 
 fn has_direct_evidence(candidate: &RankedCandidate) -> bool {
-    candidate
-        .reason
-        .split('+')
-        .any(|signal| matches!(signal, "exact" | "exact_symbol" | "bm25" | "sem" | "symbol"))
+    let mut signals = candidate.reason.split('+');
+    signals.any(|signal| matches!(signal, "exact" | "exact_symbol" | "symbol"))
+        || candidate.lexical_terms >= 2
+        || (candidate.lexical_terms == 1 && candidate.reason.contains("sem"))
 }
 
 fn asks_for_implementation(query: &str) -> bool {
@@ -1306,104 +1449,178 @@ fn edge_signal_score(edge: &Edge, anchor: &Node, other: &Node, incoming: bool) -
 
 fn find_best_test_for_nodes(
     db: &Connection,
-    node_ids: &[String],
-    visited_paths: &[String],
+    nodes: &[&Node],
     scope_paths: &[String],
+    terms: &[String],
+    goal: EvidenceGoal,
+    diagnostic: &[&str],
 ) -> Result<Option<(String, String, u32, String, Confidence)>> {
-    // Returns (path, language, line, label, confidence)
-    for nid in node_ids {
-        let test_edges = direct_edges(db, nid, true, true, &["test", "call", "import"], None, 24)?;
+    let mut best = None;
+    let mut candidate_scores = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let test_edges = direct_edges(db, &node.id, true, false, &["test", "call"], None, 96)?;
         for edge in test_edges {
-            let incoming = edge.target == *nid;
-            let other_id = if incoming { &edge.source } else { &edge.target };
-            let Some(other) = node_by_id(db, other_id)? else {
-                continue;
-            };
-            let is_test = edge.kind == "test"
-                || other.kind == "test"
-                || frameworks_like_test(&other.span.path);
-            if !is_test || !path_in_scope(&other.span.path, scope_paths) {
+            if !path_in_scope(&edge.evidence.path, scope_paths) {
                 continue;
             }
-            let line = if edge.evidence.path == other.span.path && edge.evidence.start_line > 0 {
-                edge.evidence.start_line
-            } else {
-                other.span.start_line.max(1)
+            let Some(test) = node_by_id(db, &edge.source)? else {
+                continue;
             };
-            let label = if other.kind == "file" {
-                other
-                    .span
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&other.name)
-                    .to_string()
-            } else {
-                other.name.clone()
-            };
-            return Ok(Some((
-                other.span.path,
-                other.language,
-                line,
-                label,
-                edge.confidence,
-            )));
+            if !is_test_node(&test) || !path_in_scope(&test.span.path, scope_paths) {
+                continue;
+            }
+            let line = edge.evidence.start_line;
+            let path = &test.span.path;
+            if !sources.contains_key(path) {
+                sources.insert(
+                    path.clone(),
+                    stored_file(db, path)?
+                        .map(|(_, text, _)| text)
+                        .unwrap_or_default(),
+                );
+            }
+            let source: &str = &sources[path];
+            let decl = db
+                .query_row(
+                    "SELECT data FROM nodes WHERE path = ?1 AND start_line BETWEEN ?2 AND ?3
+                 AND kind = 'test' ORDER BY start_line DESC LIMIT 1",
+                    params![path, line.saturating_sub(44), line],
+                    row_json::<Node>,
+                )
+                .optional()?;
+            let start = decl.as_ref().map_or_else(
+                || {
+                    if test.kind == "file" {
+                        line
+                    } else {
+                        test.span.start_line.max(1)
+                    }
+                },
+                |case| case.span.start_line,
+            );
+            let body = source
+                .lines()
+                .skip(start.saturating_sub(1) as usize)
+                .take(30)
+                .enumerate()
+                .take_while(|(i, line)| *i == 0 || !is_next_test_declaration(line))
+                .map(|(_, line)| line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let name = decl.as_ref().unwrap_or(&test).name.as_str();
+            let score = 20 - index.min(8) as i32
+                + 8 * lexical_overlap(&body, terms) as i32
+                + 7 * lexical_overlap(name, terms) as i32
+                + 3 * lexical_overlap(path, terms) as i32
+                + test_evidence_score(&body, goal, diagnostic)
+                + if edge.kind == "test" { 4 } else { 0 };
+            let key = (path.clone(), start);
+            if candidate_scores.get(&key).is_some_and(|old| *old >= score) {
+                continue;
+            }
+            candidate_scores.insert(key, score);
+            if best.as_ref().is_none_or(|(old, _)| score > *old) {
+                best = Some((
+                    score,
+                    (
+                        path.clone(),
+                        test.language.clone(),
+                        start,
+                        name.to_owned(),
+                        edge.confidence,
+                    ),
+                ));
+            }
         }
     }
+    if let Some((_, test)) = best {
+        return Ok(Some(test));
+    }
 
-    // Fallback for Next.js / HTTP routes: look for E2E / integration test mentioning the static API route prefix
-    for p in visited_paths {
-        if let Some(idx) = p.find("api/") {
-            let sub = &p[idx..];
-            let static_segs: Vec<&str> = sub
-                .split('/')
-                .take_while(|seg| !seg.starts_with('[') && !seg.starts_with("route."))
-                .collect();
-            if static_segs.len() >= 2 {
-                let route_frag = static_segs.join("/");
-                let fts_q = static_segs
-                    .iter()
-                    .map(|s| format!("\"{s}\""))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                if let Ok(mut stmt) = db.prepare_cached(
-                    "SELECT path, line, body FROM text_search WHERE text_search MATCH ?1 LIMIT 20",
-                ) {
-                    if let Ok(rows) = stmt.query_map([&fts_q], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, u32>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    }) {
-                        for (tpath, tline, tbody) in rows.flatten() {
-                            if frameworks_like_test(&tpath)
-                                && path_in_scope(&tpath, scope_paths)
-                                && tbody.contains(&route_frag)
-                            {
-                                let offset = tbody
-                                    .lines()
-                                    .position(|l| l.contains(&route_frag))
-                                    .unwrap_or(0)
-                                    as u32;
-                                let lang = stored_file(db, &tpath)?
-                                    .map_or_else(|| "TypeScript".into(), |(l, _, _)| l);
-                                let fname = tpath.rsplit('/').next().unwrap_or(&tpath).to_string();
-                                return Ok(Some((
-                                    tpath,
-                                    lang,
-                                    tline + offset,
-                                    fname,
-                                    Confidence::Inferred,
-                                )));
-                            }
-                        }
-                    }
-                }
+    // Some integration tests exercise a static route over HTTP without importing it.
+    for node in nodes {
+        let Some((_, suffix)) = node.span.path.split_once("api/") else {
+            continue;
+        };
+        let route: Vec<_> = std::iter::once("api")
+            .chain(suffix.split('/'))
+            .take_while(|part| !part.starts_with('[') && !part.starts_with("route."))
+            .collect();
+        if route.len() < 2 {
+            continue;
+        }
+        let fragment = route.join("/");
+        let query = route
+            .iter()
+            .map(|part| format!("\"{part}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let mut stmt = db.prepare_cached(
+            "SELECT path, line, body FROM text_search WHERE text_search MATCH ?1 ORDER BY rank LIMIT 30",
+        )?;
+        let rows = stmt.query_map([query], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (path, line, body) = row?;
+            if !frameworks_like_test(&path) || !path_in_scope(&path, scope_paths) {
+                continue;
+            }
+            if let Some(offset) = body.lines().position(|text| text.contains(&fragment)) {
+                let language = stored_file(db, &path)?.map_or(String::new(), |(lang, _, _)| lang);
+                return Ok(Some((
+                    path,
+                    language,
+                    line + offset as u32,
+                    fragment,
+                    Confidence::Inferred,
+                )));
             }
         }
     }
     Ok(None)
+}
+
+fn is_next_test_declaration(line: &str) -> bool {
+    [
+        "it(",
+        "test(",
+        "describe(",
+        "#[test]",
+        "fn test_",
+        "def test_",
+    ]
+    .iter()
+    .any(|prefix| line.trim_start().starts_with(prefix))
+}
+
+fn test_evidence_score(body: &str, goal: EvidenceGoal, diagnostic: &[&str]) -> i32 {
+    let check = body.contains("expect(") || body.contains("assert");
+    if !check {
+        return 0;
+    }
+    let body = body.to_lowercase();
+    match goal {
+        EvidenceGoal::Write => {
+            8 + if [".findunique", ".findfirst", ".findmany", "select "]
+                .iter()
+                .any(|term| body.contains(term))
+            {
+                22
+            } else {
+                0
+            }
+        }
+        EvidenceGoal::Diagnose => {
+            8 + 80 * i32::from(diagnostic.iter().any(|term| body.contains(term)))
+        }
+        EvidenceGoal::Navigate => 8,
+    }
 }
 
 fn select_item_relations(
@@ -1519,189 +1736,673 @@ fn select_item_relations(
         .unzip())
 }
 
+#[derive(Default)]
+struct EvidenceChain {
+    lines: Vec<String>,
+    files: Vec<(String, String)>,
+    test_span: Option<(String, u32)>,
+    reads: Vec<Span>,
+    confirmed_write: bool,
+    relevance: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvidenceGoal {
+    Navigate,
+    Write,
+    Diagnose,
+}
+
+impl EvidenceGoal {
+    fn from_query(query: &str) -> Self {
+        let query = searchable(query).to_lowercase();
+        if [
+            "persist",
+            "database update",
+            "database write",
+            "write to",
+            "status database",
+            "status in the database",
+            "status in db",
+            "database status",
+            "записыва",
+            "запись в баз",
+            "запись статуса",
+            "меняется статус",
+            "статус в баз",
+        ]
+        .iter()
+        .any(|term| query.contains(term))
+        {
+            Self::Write
+        } else if [
+            "expir",
+            "stale",
+            "freshness",
+            "invalidat",
+            "redirect",
+            "истёк",
+            "истек",
+            "истеч",
+            "свежест",
+            "устарев",
+            "просроч",
+        ]
+        .iter()
+        .any(|term| query.contains(term))
+        {
+            Self::Diagnose
+        } else {
+            Self::Navigate
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ChainHop {
+    node: Node,
+    edge: Edge,
+    rank: i32,
+}
+
+fn chain_neighbors(
+    db: &Connection,
+    anchor: &Node,
+    incoming: bool,
+    includes: impl Fn(&Node, &Edge) -> bool,
+    terms: &[String],
+) -> Result<Vec<ChainHop>> {
+    let kinds: &[&str] = if incoming {
+        &["route", "api_client", "entry_point", "call"]
+    } else {
+        &["call", "database", "api_client"]
+    };
+    let mut hops = Vec::new();
+    for edge in direct_edges(db, &anchor.id, incoming, !incoming, kinds, None, 96)? {
+        let id = if incoming { &edge.source } else { &edge.target };
+        let Some(node) = node_by_id(db, id)? else {
+            continue;
+        };
+        if id == &anchor.id
+            || matches!(node.kind.as_str(), "file" | "module")
+            || is_test_node(&node)
+            || !includes(&node, &edge)
+        {
+            continue;
+        }
+        let affinity = lexical_overlap(&node.name, terms) as i32;
+        let rank = edge_signal_score(&edge, anchor, &node, incoming) + 12 * affinity;
+        hops.push(ChainHop { node, edge, rank });
+    }
+    hops.sort_by(|a, b| {
+        b.rank
+            .cmp(&a.rank)
+            .then(a.edge.evidence.start_line.cmp(&b.edge.evidence.start_line))
+            .then(a.node.id.cmp(&b.node.id))
+    });
+    let mut seen = BTreeSet::new();
+    hops.retain(|hop| seen.insert((hop.node.id.clone(), hop.edge.operation)));
+    Ok(hops)
+}
+
+fn lexical_overlap(text: &str, terms: &[String]) -> usize {
+    let name_terms = searchable(text).to_lowercase();
+    terms
+        .iter()
+        .filter(|term| {
+            name_terms
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| {
+                    word.starts_with(term.as_str()) || (word.len() >= 4 && term.starts_with(word))
+                })
+        })
+        .count()
+}
+
+fn diagnostic_terms(query: &str) -> &'static [&'static str] {
+    let query = query.to_lowercase();
+    if ["expir", "истёк", "истек", "истеч", "просроч"]
+        .iter()
+        .any(|term| query.contains(term))
+    {
+        &["expir", "ttl", "истёк", "истек", "истеч", "просроч"]
+    } else if ["stale", "freshness", "устарев", "свежест", "invalidat"]
+        .iter()
+        .any(|term| query.contains(term))
+    {
+        &["stale", "fresh", "invalidat", "устарев", "свежест"]
+    } else {
+        &[]
+    }
+}
+
+fn diagnostic_guard_in_text(source: &str, terms: &[&str]) -> Option<usize> {
+    if terms.is_empty() {
+        return None;
+    }
+    source.lines().position(|line| {
+        let line = line.trim().to_lowercase();
+        (line.starts_with("if ") || line.starts_with("if(") || line.starts_with("match "))
+            && terms.iter().any(|term| line.contains(term))
+    })
+}
+
+fn diagnostic_site(db: &Connection, node: &Node, terms: &[&str]) -> Result<Option<Span>> {
+    if terms.is_empty() {
+        return Ok(None);
+    }
+    let Some((_, text, _)) = stored_file(db, &node.span.path)? else {
+        return Ok(None);
+    };
+    let body = slice(&text, node.span.start_line, node.span.end_line).0;
+    Ok(diagnostic_guard_in_text(&body, terms).map(|offset| {
+        let line = node.span.start_line + offset as u32;
+        Span {
+            path: node.span.path.clone(),
+            start_line: line,
+            end_line: line,
+        }
+    }))
+}
+
+fn choose_downstream(
+    db: &Connection,
+    anchor: &Node,
+    includes: &impl Fn(&Node, &Edge) -> bool,
+    terms: &[String],
+    goal: EvidenceGoal,
+    diagnostic: &[&str],
+    depth: usize,
+    visited: &mut BTreeSet<String>,
+) -> Result<(i32, Vec<ChainHop>)> {
+    let mut best = (0, Vec::new());
+    if depth == 0 {
+        return Ok(best);
+    }
+    let mut neighbors = chain_neighbors(db, anchor, false, includes, terms)?;
+    neighbors.retain(|hop| !visited.contains(&hop.node.id) && hop.rank >= 12);
+    if goal == EvidenceGoal::Write {
+        // Keep a proven mutation in the beam even when its model name is generic.
+        neighbors.sort_by_key(|hop| {
+            if hop.edge.operation == Some(DataOperation::Write) {
+                (false, hop.edge.evidence.start_line)
+            } else {
+                (true, 0)
+            }
+        });
+    } else if goal == EvidenceGoal::Diagnose {
+        // Add the diagnostic condition before applying the beam limit.
+        for hop in &mut neighbors {
+            if diagnostic_site(db, &hop.node, diagnostic)?.is_some() {
+                hop.rank += 110;
+            }
+        }
+        neighbors.sort_by(|a, b| b.rank.cmp(&a.rank));
+    }
+    for hop in neighbors.into_iter().take(2) {
+        visited.insert(hop.node.id.clone());
+        let (tail_score, tail) = if hop.edge.kind == "database" {
+            (0, Vec::new())
+        } else {
+            choose_downstream(
+                db,
+                &hop.node,
+                includes,
+                terms,
+                goal,
+                diagnostic,
+                depth - 1,
+                visited,
+            )?
+        };
+        visited.remove(&hop.node.id);
+        let effect_score = match (goal, hop.edge.operation) {
+            (EvidenceGoal::Write, Some(DataOperation::Write)) => 180,
+            (EvidenceGoal::Write, Some(DataOperation::Read)) => -30,
+            (EvidenceGoal::Diagnose, _) if hop.edge.kind == "database" => -40,
+            (EvidenceGoal::Diagnose, _)
+                if diagnostic_site(db, &hop.node, diagnostic)?.is_some() =>
+            {
+                145
+            }
+            _ => 0,
+        };
+        let overlap = lexical_overlap(&hop.node.name, terms) as i32;
+        let rank =
+            if goal == EvidenceGoal::Write && hop.edge.operation == Some(DataOperation::Write) {
+                24 * i32::from(
+                    terms
+                        .iter()
+                        .any(|term| term.eq_ignore_ascii_case(&hop.node.name)),
+                )
+            } else if goal == EvidenceGoal::Diagnose {
+                5 + 16 * overlap + hop.rank / 5
+            } else {
+                hop.rank / 2
+            };
+        let score = rank + effect_score + tail_score * 4 / 5;
+        if score > best.0 {
+            best = (score, std::iter::once(hop).chain(tail).collect());
+        }
+    }
+    Ok(best)
+}
+
+fn is_chain_entry(node: &Node) -> bool {
+    matches!(node.kind.as_str(), "route" | "api_route" | "entry_point")
+        || node.span.path.contains("/api/")
+}
+
 fn build_evidence_chain(
     db: &Connection,
     anchor: &Node,
     scope_paths: &[String],
     implementation_first: bool,
     query: &str,
-) -> Result<(Vec<String>, Vec<(String, String)>)> {
-    let query_terms = tokens(query);
-    let query_match = |node: &Node| count_terms(&searchable(&node.name), &query_terms) as i32 * 56;
-    let mut files: Vec<(String, String)> =
-        vec![(anchor.span.path.clone(), anchor.language.clone())];
-    let mut chain_ids = vec![anchor.id.clone()];
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    visited.insert(anchor.id.clone());
-
-    // 1. Best upstream entry chain (up to 2 hops: Entry -> Mid -> Anchor)
-    let mut upstream_hops: Vec<(Node, String, u32, Confidence)> = Vec::new();
-    let mut cur_target = anchor.clone();
-    for _ in 0..2 {
-        let in_edges = direct_edges(
-            db,
-            &cur_target.id,
-            true,
-            false,
-            &["route", "api_client", "entry_point", "call"],
-            None,
-            20,
-        )?;
-        let mut best_in: Option<(i32, Node, Edge)> = None;
-        for edge in in_edges {
-            if visited.contains(&edge.source) || !path_in_scope(&edge.evidence.path, scope_paths) {
-                continue;
-            }
-            let Some(caller) = node_by_id(db, &edge.source)? else {
-                continue;
-            };
-            if matches!(caller.kind.as_str(), "file" | "module")
-                || is_test_node(&caller)
-                || (implementation_first && is_tooling_node(&caller))
-                || !path_in_scope(&caller.span.path, scope_paths)
-            {
-                continue;
-            }
-            let sc = edge_signal_score(&edge, &cur_target, &caller, true) + query_match(&caller);
-            if best_in.as_ref().is_none_or(|(b, _, _)| sc > *b) {
-                best_in = Some((sc, caller, edge));
-            }
-        }
-        if let Some((sc, caller, edge)) = best_in {
-            if sc < 10 && !upstream_hops.is_empty() {
-                break;
-            }
-            visited.insert(caller.id.clone());
-            files.push((caller.span.path.clone(), caller.language.clone()));
-            let is_terminal_entry =
-                matches!(caller.kind.as_str(), "route" | "api_route" | "entry_point")
-                    || caller.span.path.contains("/api/")
-                    || caller.span.path.contains("webhook");
-            upstream_hops.push((
-                caller.clone(),
-                edge.evidence.path,
-                edge.evidence.start_line,
-                edge.confidence,
-            ));
-            cur_target = caller;
-            if is_terminal_entry {
-                break;
-            }
-        } else {
+    max_hops: usize,
+    goal: EvidenceGoal,
+) -> Result<EvidenceChain> {
+    let terms = navigation_terms(&tokens(query));
+    let diagnostic = diagnostic_terms(query);
+    let includes = |node: &Node, edge: &Edge| {
+        path_in_scope(&node.span.path, scope_paths)
+            && path_in_scope(&edge.evidence.path, scope_paths)
+            && (!implementation_first || !is_tooling_node(node))
+    };
+    let mut visited = BTreeSet::from([anchor.id.clone()]);
+    let mut upstream = Vec::new();
+    let mut current = anchor;
+    for _ in 0..max_hops.min(2) {
+        if is_chain_entry(current) {
             break;
         }
-    }
-    upstream_hops.reverse();
-
-    // 2. Best downstream execution spine (up to 2 hops: Anchor -> Commit/Guard -> DB)
-    let mut downstream_hops: Vec<(Node, String, u32, Confidence)> = Vec::new();
-    let mut cur_src = anchor.clone();
-    for _ in 0..2 {
-        let out_edges = direct_edges(
-            db,
-            &cur_src.id,
-            false,
-            true,
-            &["call", "database", "dataflow", "api_client"],
-            None,
-            24,
-        )?;
-        let mut best_out: Option<(i32, Node, Edge)> = None;
-        for edge in out_edges {
-            if visited.contains(&edge.target) || !path_in_scope(&edge.evidence.path, scope_paths) {
-                continue;
-            }
-            let Some(callee) = node_by_id(db, &edge.target)? else {
-                continue;
+        let mut neighbors = chain_neighbors(db, current, true, includes, &terms)?;
+        if goal == EvidenceGoal::Diagnose
+            && terms
+                .iter()
+                .any(|term| term == "page" || term.starts_with("страниц"))
+        {
+            let entry_score = |hop: &ChainHop| {
+                let path = &hop.node.span.path;
+                let is_page = path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with("page.") || name.starts_with("layout."));
+                let is_guard = ["require", "guard", "redirect"]
+                    .iter()
+                    .any(|word| hop.node.name.to_lowercase().contains(word));
+                hop.rank
+                    + if is_page {
+                        80
+                    } else if is_guard {
+                        36
+                    } else if is_chain_entry(&hop.node) {
+                        -45
+                    } else {
+                        0
+                    }
             };
-            if matches!(callee.kind.as_str(), "file" | "module")
-                || is_test_node(&callee)
-                || (implementation_first && is_tooling_node(&callee))
-                || !path_in_scope(&callee.span.path, scope_paths)
-            {
-                continue;
-            }
-            let sc = edge_signal_score(&edge, &cur_src, &callee, false) + query_match(&callee);
-            if best_out.as_ref().is_none_or(|(b, _, _)| sc > *b) {
-                best_out = Some((sc, callee, edge));
-            }
+            neighbors.sort_by_cached_key(|hop| std::cmp::Reverse(entry_score(hop)));
         }
-        if let Some((sc, callee, edge)) = best_out {
-            if sc < 12 {
-                break;
-            }
-            visited.insert(callee.id.clone());
-            files.push((callee.span.path.clone(), callee.language.clone()));
-            let is_db = edge.kind == "database" || callee.span.path.ends_with(".prisma");
-            downstream_hops.push((
-                callee.clone(),
-                edge.evidence.path,
-                edge.evidence.start_line,
-                edge.confidence,
-            ));
-            cur_src = callee;
-            if is_db {
-                break;
-            }
-        } else {
+        let Some(hop) = neighbors
+            .into_iter()
+            .find(|hop| !visited.contains(&hop.node.id))
+        else {
             break;
-        }
+        };
+        visited.insert(hop.node.id.clone());
+        upstream.push(hop);
+        current = &upstream.last().expect("just pushed").node;
     }
 
-    let mut lines = Vec::new();
-    if !upstream_hops.is_empty() || !downstream_hops.is_empty() {
-        let mut segments = Vec::new();
-        for (u_node, ev_path, ev_line, conf) in &upstream_hops {
-            files.push((ev_path.clone(), String::new()));
-            chain_ids.push(u_node.id.clone());
-            let inf = if *conf == Confidence::Inferred {
-                " ?inferred"
-            } else {
-                ""
-            };
-            segments.push(format!(
-                "{}:{} {} (->{ev_path}:{ev_line}{inf})",
-                u_node.span.path, u_node.span.start_line, u_node.name
-            ));
+    let (score, downstream) = choose_downstream(
+        db,
+        anchor,
+        &includes,
+        &terms,
+        goal,
+        diagnostic,
+        max_hops,
+        &mut visited,
+    )?;
+    visited.extend(downstream.iter().map(|hop| hop.node.id.clone()));
+    let branch = if goal == EvidenceGoal::Diagnose {
+        let mut alternate = None;
+        let mut best_score = 0;
+        let primary_names: Vec<_> = std::iter::once(anchor)
+            .chain(downstream.iter().map(|hop| &hop.node))
+            .map(|node| node.name.as_str())
+            .collect();
+        let new_terms: Vec<_> = terms
+            .iter()
+            .filter(|term| {
+                !primary_names
+                    .iter()
+                    .any(|name| lexical_overlap(name, std::slice::from_ref(*term)) != 0)
+            })
+            .cloned()
+            .collect();
+        for from in std::iter::once(anchor)
+            .chain(upstream.iter().map(|hop| &hop.node))
+            .chain(downstream.iter().map(|hop| &hop.node))
+        {
+            let neighbors = chain_neighbors(db, from, false, includes, &terms)?;
+            for hop in neighbors
+                .into_iter()
+                .filter(|hop| hop.edge.kind == "call" && !visited.contains(&hop.node.id))
+            {
+                let shared = lexical_overlap(&hop.node.name, &terms);
+                let added = lexical_overlap(&hop.node.name, &new_terms);
+                let rank = added * 3 + shared;
+                let loader = shared > 0
+                    && tokens(&hop.node.name)
+                        .iter()
+                        .any(|word| matches!(word.as_str(), "load" | "fetch"));
+                if (loader || (added > 0 && shared >= 2)) && rank > best_score {
+                    best_score = rank;
+                    alternate = Some((from, hop));
+                }
+            }
         }
-        segments.push(format!(
-            "{}:{} {}",
-            anchor.span.path, anchor.span.start_line, anchor.name
-        ));
-        for (d_node, ev_path, ev_line, conf) in &downstream_hops {
-            files.push((ev_path.clone(), String::new()));
-            chain_ids.push(d_node.id.clone());
-            let inf = if *conf == Confidence::Inferred {
-                " ?inferred"
-            } else {
-                ""
-            };
-            segments.push(format!(
-                "({ev_path}:{ev_line}{inf})-> {}:{} {}",
-                d_node.span.path, d_node.span.start_line, d_node.name
-            ));
-        }
-        lines.push(segments.join(" -> "));
+        alternate
     } else {
-        files.clear();
+        None
+    };
+
+    let mut result = EvidenceChain::default();
+    let diagnostic_sites: Vec<_> = std::iter::once(anchor)
+        .chain(downstream.iter().map(|hop| &hop.node))
+        .map(|node| diagnostic_site(db, node, diagnostic))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    result.confirmed_write = downstream
+        .iter()
+        .any(|h| h.edge.operation == Some(DataOperation::Write));
+    result.relevance = score.min(105)
+        + if goal == EvidenceGoal::Diagnose && !diagnostic_sites.is_empty() {
+            100
+        } else {
+            0
+        }
+        + if upstream.last().is_some_and(|hop| is_chain_entry(&hop.node)) {
+            22
+        } else {
+            0
+        }
+        + if result.confirmed_write && goal == EvidenceGoal::Write {
+            140
+        } else {
+            0
+        }
+        + if branch.is_some() { 18 } else { 0 };
+    if !upstream.is_empty() || !downstream.is_empty() {
+        let coord =
+            |node: &Node| format!("{}:{} {}", node.span.path, node.span.start_line, node.name);
+        let inferred = |hop: &ChainHop| {
+            if hop.edge.confidence == Confidence::Inferred {
+                " ?inferred"
+            } else {
+                ""
+            }
+        };
+        let evidence = |hop: &ChainHop| {
+            format!(
+                "{}:{}{}",
+                hop.edge.evidence.path,
+                hop.edge.evidence.start_line,
+                inferred(hop)
+            )
+        };
+        let mut segments: Vec<_> = upstream
+            .iter()
+            .rev()
+            .map(|hop| format!("{} (at {})", coord(&hop.node), evidence(hop)))
+            .collect();
+        segments.push(coord(anchor));
+        for hop in &downstream {
+            let kind = match hop.edge.operation {
+                Some(DataOperation::Write) => " write",
+                Some(DataOperation::Read) => " read",
+                None => "",
+            };
+            segments.push(format!("(at {}{kind}) {}", evidence(hop), coord(&hop.node)));
+        }
+        result.lines.push(segments.join(" -> "));
+        if let Some((from, hop)) = &branch {
+            result.lines.push(format!(
+                "also from {}:{} (at {}) -> {}",
+                from.span.path,
+                from.span.start_line,
+                evidence(hop),
+                coord(&hop.node)
+            ));
+        }
+        result
+            .files
+            .push((anchor.span.path.clone(), anchor.language.clone()));
+        for hop in upstream
+            .iter()
+            .chain(&downstream)
+            .chain(branch.iter().map(|(_, hop)| hop))
+        {
+            result
+                .files
+                .push((hop.node.span.path.clone(), hop.node.language.clone()));
+            result
+                .files
+                .push((hop.edge.evidence.path.clone(), String::new()));
+        }
+        result
+            .files
+            .sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        result.files.dedup_by(|a, b| a.0 == b.0);
     }
 
-    let visited_paths: Vec<String> = std::iter::once(anchor.span.path.clone())
-        .chain(files.iter().map(|(p, _)| p.clone()))
+    let chain_nodes: Vec<_> = std::iter::once(anchor)
+        .chain(upstream.iter().map(|hop| &hop.node))
+        .chain(downstream.iter().map(|hop| &hop.node))
+        .chain(branch.iter().map(|(_, hop)| &hop.node))
         .collect();
-    if let Some((tpath, tlang, tline, tlabel, tconf)) =
-        find_best_test_for_nodes(db, &chain_ids, &visited_paths, scope_paths)?
+    if let Some((path, language, line, label, confidence)) =
+        find_best_test_for_nodes(db, &chain_nodes, scope_paths, &terms, goal, diagnostic)?
     {
-        files.push((tpath.clone(), tlang));
-        let inf = if tconf == Confidence::Inferred {
+        let inf = if confidence == Confidence::Inferred {
             " [?inferred]"
         } else {
             ""
         };
-        lines.push(format!("~ test {tpath}:{tline} {tlabel}{inf}"));
+        result
+            .lines
+            .push(format!("~ test {path}:{line} {label}{inf}"));
+        result.files.push((path.clone(), language));
+        result.test_span = Some((path, line));
     }
 
-    Ok((lines, files))
+    // Windows are separate from symbol extents. Prefer the mutation or the alternate
+    // required by the diagnosis, then the calls that connect the entry to the anchor.
+    if let Some(effect) = downstream
+        .iter()
+        .find(|hop| hop.edge.operation == Some(DataOperation::Write))
+    {
+        if goal == EvidenceGoal::Write {
+            result.reads.push(effect.edge.evidence.clone());
+        }
+    }
+    result.reads.extend(diagnostic_sites);
+    if let Some((_, hop)) = &branch {
+        result.reads.push(Span {
+            path: hop.node.span.path.clone(),
+            start_line: hop.node.span.start_line,
+            end_line: hop.node.span.start_line,
+        });
+    }
+    if goal == EvidenceGoal::Write && result.confirmed_write {
+        result.reads.extend(
+            downstream
+                .iter()
+                .rev()
+                .filter(|hop| hop.edge.kind == "call")
+                .map(|hop| hop.edge.evidence.clone()),
+        );
+    }
+    result
+        .reads
+        .extend(upstream.iter().rev().map(|hop| hop.edge.evidence.clone()));
+    result.reads.extend(
+        downstream
+            .iter()
+            .filter(|hop| hop.edge.kind != "database")
+            .map(|hop| hop.edge.evidence.clone()),
+    );
+    Ok(result)
+}
+fn exact_target_is_explicit(candidates: &[RankedCandidate]) -> bool {
+    candidates.first().is_some_and(|c| {
+        c.reason
+            .split('+')
+            .any(|source| matches!(source, "exact" | "exact_symbol" | "exact_file"))
+    })
+}
+
+fn context_read_spans(
+    db: &Connection,
+    candidates: &[RankedCandidate],
+    chain: &EvidenceChain,
+    query: &str,
+    goal: EvidenceGoal,
+) -> Result<Vec<Span>> {
+    let Some(anchor) = candidates.first() else {
+        return Ok(Vec::new());
+    };
+    let test = chain.test_span.clone().or_else(|| {
+        candidates
+            .iter()
+            .find(|c| is_test_node(&c.node) && has_direct_evidence(c))
+            .map(|c| (c.node.span.path.clone(), c.evidence_line))
+    });
+    let terms = tokens(query);
+    let mut result = Vec::<Span>::new();
+    let mut files = BTreeMap::<String, String>::new();
+    let mut window =
+        |path: &str, line: u32, before: u32, diagnostic: Option<&Span>| -> Result<()> {
+            if !files.contains_key(path) {
+                files.insert(
+                    path.to_string(),
+                    stored_file(db, path)?
+                        .map(|(_, text, _)| text)
+                        .unwrap_or_default(),
+                );
+            }
+            let source = &files[path];
+            let len = source.lines().count() as u32;
+            if len == 0 || line == 0 {
+                return Ok(());
+            }
+            let line = diagnostic
+                .and_then(|span| {
+                    let behavior = diagnostic_terms(query);
+                    source
+                        .lines()
+                        .enumerate()
+                        .skip(span.start_line.saturating_sub(1) as usize)
+                        .take(span.end_line.saturating_sub(span.start_line) as usize + 1)
+                        .filter_map(|(index, text)| {
+                            let trimmed = text.trim();
+                            if !(trimmed.starts_with("if ")
+                                || trimmed.starts_with("if(")
+                                || trimmed.contains("=>")
+                                || trimmed.starts_with("match "))
+                            {
+                                return None;
+                            }
+                            let score = lexical_overlap(trimmed, &terms)
+                                + 5 * usize::from(
+                                    behavior
+                                        .iter()
+                                        .any(|term| trimmed.to_lowercase().contains(term)),
+                                );
+                            (score >= 2).then_some((
+                                score,
+                                (index as u32 + 1).abs_diff(line),
+                                index as u32 + 1,
+                            ))
+                        })
+                        .max_by_key(|(score, distance, _)| (*score, std::cmp::Reverse(*distance)))
+                        .map(|(_, _, line)| line)
+                })
+                .unwrap_or(line)
+                .min(len);
+            let start = line.saturating_sub(before).max(1);
+            let end = start.saturating_add(24).min(len);
+            if result
+                .iter()
+                .any(|span| span.path == path && (span.start_line..=span.end_line).contains(&line))
+            {
+                return Ok(());
+            }
+            let mut span = Span {
+                path: path.to_string(),
+                start_line: start,
+                end_line: end,
+            };
+            for prior in result.iter().filter(|prior| prior.path == path) {
+                if prior.end_line < line {
+                    span.start_line = span.start_line.max(prior.end_line + 1);
+                } else if prior.start_line > line {
+                    span.end_line = span.end_line.min(prior.start_line - 1);
+                }
+            }
+            if result.len() < 4 {
+                result.push(span);
+            }
+            Ok(())
+        };
+    window(
+        &anchor.node.span.path,
+        anchor.evidence_line,
+        6,
+        (goal == EvidenceGoal::Diagnose).then_some(&anchor.node.span),
+    )?;
+    if let Some((path, line)) = test {
+        window(&path, line, 1, None)?;
+    }
+    for evidence in &chain.reads {
+        window(&evidence.path, evidence.start_line, 4, None)?;
+    }
+    Ok(result)
+}
+
+fn add_test_candidate(
+    db: &Connection,
+    chain: &mut EvidenceChain,
+    candidate: &RankedCandidate,
+    query: &str,
+) -> Result<()> {
+    let node = &candidate.node;
+    let terms = diagnostic_terms(query);
+    let mut line = candidate.evidence_line;
+    if !terms.is_empty() {
+        if let Some((_, text, _)) = stored_file(db, &node.span.path)? {
+            let span = &node.span;
+            let body = slice(&text, span.start_line, span.end_line).0;
+            if let Some(offset) = body.lines().position(|line| {
+                let lower = line.to_lowercase();
+                (lower.contains("assert") || lower.contains("expect"))
+                    && terms.iter().any(|term| lower.contains(term))
+            }) {
+                line = span.start_line + offset as u32;
+            }
+        }
+    }
+    let path = node.span.path.clone();
+    chain
+        .lines
+        .push(format!("~ test {path}:{line} {} [candidate]", node.name));
+    chain.files.push((path.clone(), node.language.clone()));
+    chain.test_span = Some((path, line));
+    Ok(())
 }
 
 fn referenced_files(pack: &ContextPack) -> BTreeSet<String> {
@@ -1709,8 +2410,39 @@ fn referenced_files(pack: &ContextPack) -> BTreeSet<String> {
         .iter()
         .flat_map(|item| std::iter::once(&item.node.span.path).chain(&item.relation_files))
         .chain(pack.chain_files.iter().map(|(path, _)| path))
+        .chain(pack.read_spans.iter().map(|span| &span.path))
         .cloned()
         .collect()
+}
+
+fn chain_test_coordinate(pack: &ContextPack) -> Option<(&str, u32)> {
+    let test = pack
+        .chain
+        .iter()
+        .find_map(|line| line.strip_prefix("~ test "))?;
+    pack.chain_files.iter().find_map(|(path, _)| {
+        let line = test
+            .strip_prefix(path.as_str())?
+            .strip_prefix(':')?
+            .split_once(' ')?
+            .0;
+        Some((path.as_str(), line.parse().ok()?))
+    })
+}
+
+fn span_coordinate(span: &Span) -> String {
+    format!("{}:{}-{}", span.path, span.start_line, span.end_line)
+}
+
+fn note_fingerprint(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_hex().to_string()
+}
+
+fn memory_fingerprint(hit: &memory::MemoryHit) -> String {
+    note_fingerprint(&format!(
+        "{:?}",
+        (&hit.entry.id, hit.entry.updated_at, &hit.stale_anchors)
+    ))
 }
 
 fn indexed_hash(db: &Connection, path: &str) -> Result<Option<String>> {
@@ -1733,7 +2465,12 @@ fn finish_with_minimal_context(pack: &mut ContextPack, query: &str) {
     let compact_target = pack
         .items
         .first()
-        .map(|item| &item.node.span)
+        .map(|item| {
+            pack.read_spans
+                .first()
+                .filter(|span| span.path == item.node.span.path)
+                .unwrap_or(&item.node.span)
+        })
         .filter(|span| pack.max_tokens > 0 && !span.path.is_empty() && span.start_line > 0)
         .map(|span| {
             let normalized = query.trim().replace('\\', "/");
@@ -1835,9 +2572,29 @@ fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
         return;
     }
 
-    // 6. Trim secondary focus items down to top 3 while keeping [chain]
-    while pack.items.len() > 3 && cur > max_tokens {
-        pack.items.pop();
+    // A compact L2 chain and its test take priority over secondary results.
+    let compact_chain = pack.level == "L2"
+        && !pack.chain.is_empty()
+        && !has_flow_markers(query)
+        && pack
+            .items
+            .first()
+            .is_some_and(|item| item.match_source != "exact_symbol");
+    let focus_limit = if compact_chain { 1 } else { 3 };
+    while pack.items.len() > focus_limit && cur > max_tokens {
+        let fallback_test =
+            if compact_chain && !pack.chain.iter().any(|line| line.starts_with("~ test ")) {
+                pack.items.iter().position(|item| is_test_node(&item.node))
+            } else {
+                None
+            };
+        let Some(index) = (1..pack.items.len())
+            .rev()
+            .find(|index| Some(*index) != fallback_test)
+        else {
+            break;
+        };
+        pack.items.remove(index);
         cur = measure(pack);
     }
     if cur <= max_tokens {
@@ -1876,6 +2633,18 @@ fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
     }
 
     // 9. Trim chain lines & remaining items down to 1 essential coordinate
+    if compact_chain && cur > max_tokens && chain_test_coordinate(pack).is_some() {
+        pack.chain.retain(|line| line.starts_with("~ test "));
+        if let Some((test, _)) = chain_test_coordinate(pack) {
+            let test = test.to_owned();
+            pack.chain_files.retain(|(path, _)| *path == test);
+        }
+        cur = measure(pack);
+    }
+    while pack.read_spans.len() > 1 && cur > max_tokens {
+        pack.read_spans.pop();
+        cur = measure(pack);
+    }
     while !pack.chain.is_empty() && cur > max_tokens {
         pack.chain.pop();
         if pack.chain.is_empty() {
@@ -1910,6 +2679,9 @@ fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
 
 fn focus_fingerprint(item: &ContextItem, detail_key: &str) -> String {
     let mut hash = blake3::Hasher::new();
+    hash.update(&item.node.span.start_line.to_le_bytes());
+    hash.update(&item.node.span.end_line.to_le_bytes());
+    hash.update(&item.evidence_line.to_le_bytes());
     for part in std::iter::once(detail_key)
         .chain(item.node.metadata.get("body_hash").map(String::as_str))
         .chain(item.relations.iter().map(String::as_str))
@@ -1919,6 +2691,163 @@ fn focus_fingerprint(item: &ContextItem, detail_key: &str) -> String {
         hash.update(part.as_bytes());
     }
     hash.finalize().to_hex().to_string()
+}
+
+/// In-memory delivery history for one canonical project in a live MCP server.
+#[derive(Default)]
+pub struct ContextSession {
+    index_identity: Option<(u64, Option<SystemTime>)>,
+    state: Option<delta::SessionState>,
+}
+
+enum ContextSessionMode<'a> {
+    Stateless,
+    Explicit(&'a str),
+    Automatic(&'a mut ContextSession),
+}
+
+impl ContextSessionMode<'_> {
+    fn previous(
+        &mut self,
+        root: &Path,
+        db: &Connection,
+        rev: &Change,
+    ) -> Result<Option<delta::SessionState>> {
+        match self {
+            Self::Stateless => Ok(None),
+            Self::Explicit(id) => Ok(delta::get_session(root, id).ok().flatten()),
+            Self::Automatic(session) => {
+                let started_at = db.query_row(
+                    "SELECT indexed_at FROM revisions ORDER BY revision LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let created = std::fs::metadata(index_dir(root).join("index.db"))
+                    .and_then(|metadata| metadata.created())
+                    .ok();
+                let identity = (started_at, created);
+                if session.index_identity != Some(identity)
+                    || session
+                        .state
+                        .as_ref()
+                        .is_some_and(|state| state.last_revision > rev.revision)
+                {
+                    session.state = None;
+                    session.index_identity = Some(identity);
+                }
+                Ok(session.state.clone())
+            }
+        }
+    }
+
+    fn remember(
+        &mut self,
+        root: &Path,
+        pack: &ContextPack,
+        query_key: String,
+        detail_key: &str,
+        since_rev: Option<u64>,
+        extra_files: BTreeSet<String>,
+    ) {
+        if matches!(self, Self::Stateless) || pack.budget_exhausted {
+            return;
+        }
+        let delivered_ids: Vec<_> = pack.items.iter().map(|item| item.node.id.clone()).collect();
+        let delivered_hashes = pack
+            .items
+            .iter()
+            .filter(|item| {
+                !pack.stale
+                    && !pack.compact_coords_only
+                    && !item.seen_unchanged
+                    && (!pack.omit_docs || !item.node.metadata.contains_key("doc"))
+            })
+            .map(|item| (item.node.id.clone(), focus_fingerprint(item, detail_key)))
+            .collect();
+        let delivered_notes: BTreeSet<_> = pack
+            .conventions
+            .iter()
+            .take(6)
+            .map(|rule| note_fingerprint(rule))
+            .chain(pack.memories.iter().map(memory_fingerprint))
+            .collect();
+        let last_context = (!pack.stale && since_rev.is_none() && pack.compact_target.is_none())
+            .then(|| {
+                let mut files = referenced_files(pack);
+                files.extend(extra_files);
+                let fallback = pack.items.iter().map(|item| &item.node.span).take(4);
+                let mut top_spans: Vec<_> = if pack.read_spans.is_empty() {
+                    fallback.map(span_coordinate).collect()
+                } else {
+                    pack.read_spans.iter().map(span_coordinate).collect()
+                };
+                if let Some((path, line)) = chain_test_coordinate(pack) {
+                    let already_covered = pack
+                        .read_spans
+                        .iter()
+                        .chain(pack.items.iter().take(1).map(|i| &i.node.span))
+                        .any(|span| {
+                            span.path == path && (span.start_line..=span.end_line).contains(&line)
+                        });
+                    if !already_covered {
+                        top_spans.insert(1.min(top_spans.len()), format!("{path}:{line}"));
+                    }
+                }
+                delta::DeliveredContext {
+                    query_key,
+                    top_spans,
+                    files,
+                    used_tokens: pack.used_tokens,
+                }
+            });
+        match self {
+            Self::Stateless => (),
+            Self::Explicit(id) => {
+                let _ = delta::record_session_context(
+                    root,
+                    id,
+                    id,
+                    pack.revision,
+                    &delivered_ids,
+                    &delivered_hashes,
+                    last_context,
+                    delivered_notes,
+                );
+            }
+            Self::Automatic(session) => session
+                .state
+                .get_or_insert_with(Default::default)
+                .record_delivery(
+                    pack.revision,
+                    &delivered_ids,
+                    &delivered_hashes,
+                    last_context,
+                    delivered_notes,
+                ),
+        }
+    }
+}
+
+impl ContextSession {
+    pub fn build_context_pack(
+        &mut self,
+        root: &Path,
+        query: &str,
+        level: ContextLevel,
+        max_tokens: usize,
+        since_rev: Option<u64>,
+        scope_paths: &[String],
+    ) -> Result<ContextPack> {
+        build_context(
+            root,
+            query,
+            level,
+            max_tokens,
+            ContextSessionMode::Automatic(self),
+            since_rev,
+            scope_paths,
+        )
+    }
 }
 
 /// Primary v0.3+ progressive context builder supporting L0..L4, BPE-budgeted context,
@@ -1932,15 +2861,38 @@ pub fn build_context_pack(
     since_rev: Option<u64>,
     scope_paths: &[String],
 ) -> Result<ContextPack> {
+    let session = session_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map_or(ContextSessionMode::Stateless, ContextSessionMode::Explicit);
+    build_context(
+        root,
+        query,
+        level,
+        max_tokens,
+        session,
+        since_rev,
+        scope_paths,
+    )
+}
+
+fn build_context(
+    root: &Path,
+    query: &str,
+    level: ContextLevel,
+    max_tokens: usize,
+    mut session: ContextSessionMode<'_>,
+    since_rev: Option<u64>,
+    scope_paths: &[String],
+) -> Result<ContextPack> {
     let db = database(root)?;
     let rev = index::last_change(&db)?.context("Index is not ready")?;
     let max_tokens = max_tokens.min(100_000);
-    let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
     let detail_key =
-        serde_json::to_string(&("context-v3", level.as_str(), max_tokens, scope_paths))?;
+        serde_json::to_string(&("context-v8", level.as_str(), max_tokens, scope_paths))?;
     let query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
 
-    let prev_session = clean_sid.and_then(|sid| delta::get_session(root, sid).ok().flatten());
+    let prev_session = session.previous(root, &db, &rev)?;
 
     // Fast path for identical repeat query in the same session & revision when files are fresh
     if since_rev.is_none() {
@@ -1952,7 +2904,7 @@ pub fn build_context_pack(
         {
             let mut any_stale = false;
             for path in &last.files {
-                if indexed_hash(&db, path)?.is_some_and(|hash| is_stale(root, path, &hash)) {
+                if indexed_hash(&db, path)?.is_none_or(|hash| is_stale(root, path, &hash)) {
                     any_stale = true;
                     break;
                 }
@@ -1976,7 +2928,9 @@ pub fn build_context_pack(
     }
 
     // Check SQLite query cache when session-specific state isn't requested
-    let use_cache = clean_sid.is_none() && since_rev.is_none();
+    let use_cache = !matches!(session, ContextSessionMode::Explicit(_))
+        && prev_session.is_none()
+        && since_rev.is_none();
     let cache_key = format!("{}:{query_key}", rev.revision);
     let cache_hash = blake3::hash(cache_key.as_bytes()).to_hex().to_string();
     if use_cache {
@@ -1999,27 +2953,62 @@ pub fn build_context_pack(
                         .unwrap_or_default();
                 refresh_pack_staleness(root, &db, &mut cached_pack)?;
                 enforce_pack_budget(&mut cached_pack, query);
+                session.remember(
+                    root,
+                    &cached_pack,
+                    query_key,
+                    &detail_key,
+                    since_rev,
+                    BTreeSet::new(),
+                );
                 return Ok(cached_pack);
             }
         }
     }
 
-    let same_rev_followup = prev_session
+    let seen_notes = prev_session
         .as_ref()
-        .is_some_and(|p| p.last_revision == rev.revision);
-    // Omit repeating project-wide conventions on follow-up turns within the same session & revision
-    let conventions = if same_rev_followup {
-        Vec::new()
-    } else {
-        memory::read_conventions(root)
-            .map(|c| c.rules)
-            .unwrap_or_default()
+        .filter(|p| p.last_revision == rev.revision)
+        .map(|p| &p.seen_notes);
+    let conventions = memory::read_conventions(root)
+        .map(|c| {
+            c.rules
+                .into_iter()
+                .take(6)
+                .filter(|rule| {
+                    seen_notes.is_none_or(|seen| !seen.contains(&note_fingerprint(rule)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let unseen_memories = |anchors: &[String]| {
+        let mut hits =
+            memory::search_memory(root, Some(&db), query, anchors, 3).unwrap_or_default();
+        hits.retain(|hit| seen_notes.is_none_or(|seen| !seen.contains(&memory_fingerprint(hit))));
+        hits
     };
 
     // Auto-delta if session previously observed an older revision
     // Delta reports describe the whole project. A scoped source query must not attach one.
-    let auto_delta = if scope_paths.is_empty() && (since_rev.is_some() || prev_session.is_some()) {
-        delta::compute_delta(root, since_rev, clean_sid)
+    let auto_delta = if scope_paths.is_empty()
+        && (since_rev.is_some()
+            || prev_session
+                .as_ref()
+                .is_some_and(|prev| prev.last_revision < rev.revision))
+    {
+        let (base, id) = match session {
+            ContextSessionMode::Explicit(id) => (since_rev, Some(id)),
+            _ => (
+                since_rev.or_else(|| {
+                    prev_session
+                        .as_ref()
+                        .filter(|p| p.last_revision < rev.revision)
+                        .map(|p| p.last_revision)
+                }),
+                None,
+            ),
+        };
+        delta::compute_delta(root, base, id)
             .ok()
             .filter(|d| d.session_verified && !d.up_to_date)
     } else {
@@ -2051,7 +3040,7 @@ pub fn build_context_pack(
                 }
             }
         }
-        let memories = memory::search_memory(root, Some(&db), query, &[], 3).unwrap_or_default();
+        let memories = unseen_memories(&[]);
         let mut pack = ContextPack {
             project: project_name(root),
             revision: rev.revision,
@@ -2073,23 +3062,7 @@ pub fn build_context_pack(
             ..ContextPack::default()
         };
         enforce_pack_budget(&mut pack, query);
-        if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
-            let last_context = since_rev.is_none().then_some(delta::DeliveredContext {
-                query_key,
-                top_spans: Vec::new(),
-                files: entry_files,
-                used_tokens: pack.used_tokens,
-            });
-            let _ = delta::record_session_context(
-                root,
-                sid,
-                sid,
-                rev.revision,
-                &[],
-                &BTreeMap::new(),
-                last_context,
-            );
-        }
+        session.remember(root, &pack, query_key, &detail_key, since_rev, entry_files);
         return Ok(pack);
     }
 
@@ -2125,6 +3098,7 @@ pub fn build_context_pack(
             if path_in_scope(&node.span.path, scope_paths) {
                 map.push(RankedCandidate {
                     evidence_line: node.span.start_line,
+                    lexical_terms: 0,
                     node,
                     score: 1.0,
                     reason: "repo_map".into(),
@@ -2143,6 +3117,7 @@ pub fn build_context_pack(
             if syms.is_empty() {
                 vec![RankedCandidate {
                     evidence_line: resolved.span.start_line,
+                    lexical_terms: 0,
                     node: resolved,
                     score: 1.0,
                     reason: "exact_file".into(),
@@ -2152,6 +3127,7 @@ pub fn build_context_pack(
                     .enumerate()
                     .map(|(i, n)| RankedCandidate {
                         evidence_line: n.span.start_line,
+                        lexical_terms: 0,
                         node: n,
                         score: (1.0 - (i as f64) * 0.04).max(0.6),
                         reason: "exact_file".into(),
@@ -2161,6 +3137,7 @@ pub fn build_context_pack(
         } else {
             let mut exact_list = vec![RankedCandidate {
                 evidence_line: resolved.span.start_line,
+                lexical_terms: 0,
                 node: resolved.clone(),
                 score: 1.0,
                 reason: "exact_symbol".into(),
@@ -2198,6 +3175,7 @@ pub fn build_context_pack(
             for (idx, (_, n)) in scored_neigh.into_iter().take(3).enumerate() {
                 exact_list.push(RankedCandidate {
                     evidence_line: n.span.start_line,
+                    lexical_terms: 0,
                     node: n,
                     score: 0.78 - (idx as f64) * 0.06,
                     reason: "direct_flow".into(),
@@ -2229,6 +3207,58 @@ pub fn build_context_pack(
         )?
     };
 
+    let goal = EvidenceGoal::from_query(query);
+    let is_exact = exact_target_is_explicit(&candidates);
+    let compact_chain =
+        level == ContextLevel::L2 && implementation_first && !is_exact && !small_repo;
+    let chain_search = level.includes_graph() && (compact_chain || is_flow || is_exact);
+    let mut chain = EvidenceChain::default();
+    let mut best_chain = None;
+    if chain_search {
+        for (index, candidate) in candidates
+            .iter()
+            .take(if compact_chain { 3 } else { 1 })
+            .enumerate()
+        {
+            if !has_direct_evidence(candidate)
+                || matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
+                || is_test_node(&candidate.node)
+                || (implementation_first && is_supporting_node(&candidate.node))
+            {
+                continue;
+            }
+            let evidence = build_evidence_chain(
+                &db,
+                &candidate.node,
+                scope_paths,
+                implementation_first,
+                query,
+                if !compact_chain || is_flow {
+                    2
+                } else if goal == EvidenceGoal::Navigate {
+                    1
+                } else {
+                    3
+                },
+                goal,
+            )?;
+            let score = (candidate.score * 120.0) as i32
+                + if goal == EvidenceGoal::Navigate {
+                    0
+                } else {
+                    evidence.relevance
+                };
+            if best_chain.is_none_or(|(_, best_score)| score > best_score) {
+                chain = evidence;
+                best_chain = Some((index, score));
+            }
+        }
+        if let Some((index, _)) = best_chain {
+            let anchor = candidates.remove(index);
+            candidates.insert(0, anchor);
+        }
+    }
+
     if compact_navigation && candidates.len() > 4 {
         if !candidates[..4]
             .iter()
@@ -2248,29 +3278,74 @@ pub fn build_context_pack(
         .iter()
         .flat_map(|c| [c.node.id.clone(), c.node.span.path.clone()])
         .collect();
-    let memories = if same_rev_followup {
-        Vec::new()
-    } else {
-        memory::search_memory(root, Some(&db), query, &anchor_keys, 3).unwrap_or_default()
-    };
+    let memories = unseen_memories(&anchor_keys);
 
-    let chain_anchor = candidates.first().filter(|candidate| {
-        level.includes_graph()
-            && (is_flow || candidate.reason == "exact_symbol")
-            && has_direct_evidence(candidate)
-            && !matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
-            && !is_test_node(&candidate.node)
-            && (!implementation_first || !is_supporting_node(&candidate.node))
-    });
-    let (chain, chain_files) = if let Some(anchor) = chain_anchor {
-        build_evidence_chain(&db, &anchor.node, scope_paths, implementation_first, query)?
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let include_execution_edges = chain_anchor.is_some();
+    let include_execution_edges = best_chain.is_some() && !compact_chain;
+    if compact_chain
+        && best_chain.is_some()
+        && chain.test_span.is_none()
+        && (goal == EvidenceGoal::Diagnose || tokens(query).iter().any(|term| is_test_term(term)))
+    {
+        let eligible = |candidate: &&RankedCandidate| {
+            is_test_node(&candidate.node)
+                && candidate.node.kind != "file"
+                && has_direct_evidence(candidate)
+        };
+        if let Some(test) = candidates.iter().find(eligible) {
+            add_test_candidate(&db, &mut chain, test, query)?;
+        } else if let Some(test) = search_hybrid(
+            &db,
+            Some(root),
+            &format!("{query} test"),
+            "all",
+            12,
+            scope_paths,
+            false,
+        )?
+        .iter()
+        .find(eligible)
+        {
+            add_test_candidate(&db, &mut chain, test, query)?;
+        }
+    }
+    let compact_chain_has_test = compact_chain && chain.test_span.is_some();
+    if compact_chain_has_test {
+        let anchor = candidates.remove(0);
+        candidates.retain(|candidate| {
+            !is_test_node(&candidate.node)
+                && candidate.node.kind != "file"
+                && !chain
+                    .files
+                    .iter()
+                    .any(|(path, _)| *path == candidate.node.span.path)
+        });
+        if chain.confirmed_write || (goal == EvidenceGoal::Diagnose && chain.relevance >= 100) {
+            candidates.clear();
+        }
+        candidates.insert(0, anchor);
+    }
     let has_test_focus = candidates
         .iter()
         .any(|candidate| is_test_node(&candidate.node));
+    let missing_evidence = if level != ContextLevel::L2 || small_repo {
+        None
+    } else if candidates
+        .first()
+        .is_none_or(|c| !has_direct_evidence(c) && !is_exact)
+    {
+        Some("target".into())
+    } else if compact_chain && goal == EvidenceGoal::Write && !chain.confirmed_write {
+        Some("write".into())
+    } else if compact_chain && goal == EvidenceGoal::Diagnose && chain.reads.is_empty() {
+        Some("relation".into())
+    } else {
+        None
+    };
+    let read_spans = if level == ContextLevel::L2 && !small_repo {
+        context_read_spans(&db, &candidates, &chain, query, goal)?
+    } else {
+        Vec::new()
+    };
 
     let mut pack = ContextPack {
         project: project_name(root),
@@ -2283,8 +3358,10 @@ pub fn build_context_pack(
         conventions,
         memories,
         auto_delta,
-        chain,
-        chain_files,
+        chain: chain.lines,
+        chain_files: chain.files,
+        read_spans,
+        missing_evidence,
         ..ContextPack::default()
     };
 
@@ -2298,7 +3375,8 @@ pub fn build_context_pack(
     for (index, cand) in candidates.into_iter().enumerate() {
         let path = cand.node.span.path.clone();
         let (relations, relation_files) = if level.includes_graph()
-            && (include_execution_edges || (index == 0 && !has_test_focus))
+            && (include_execution_edges
+                || (index == 0 && !has_test_focus && !compact_chain_has_test))
         {
             select_item_relations(
                 &db,
@@ -2334,6 +3412,7 @@ pub fn build_context_pack(
             node: cand.node,
             score: cand.score,
             match_source: cand.reason,
+            evidence_line: cand.evidence_line,
             relations,
             relation_files,
             code_slice,
@@ -2363,48 +3442,15 @@ pub fn build_context_pack(
     }
     enforce_pack_budget(&mut pack, query);
 
-    if let Some(sid) = clean_sid.filter(|_| !pack.budget_exhausted) {
-        let delivered_ids: Vec<String> =
-            pack.items.iter().map(|item| item.node.id.clone()).collect();
-        let delivered_hashes = pack
-            .items
-            .iter()
-            .filter(|item| {
-                !pack.stale
-                    && !pack.compact_coords_only
-                    && !item.seen_unchanged
-                    && (!pack.omit_docs || !item.node.metadata.contains_key("doc"))
-            })
-            .map(|item| (item.node.id.clone(), focus_fingerprint(item, &detail_key)))
-            .collect();
-        let last_context = if !pack.stale && since_rev.is_none() && pack.compact_target.is_none() {
-            Some(delta::DeliveredContext {
-                query_key,
-                top_spans: pack
-                    .items
-                    .iter()
-                    .take(4)
-                    .map(|item| {
-                        let span = &item.node.span;
-                        format!("{}:{}-{}", span.path, span.start_line, span.end_line)
-                    })
-                    .collect(),
-                files: referenced_files(&pack),
-                used_tokens: pack.used_tokens,
-            })
-        } else {
-            None
-        };
-        let _ = delta::record_session_context(
-            root,
-            sid,
-            sid,
-            rev.revision,
-            &delivered_ids,
-            &delivered_hashes,
-            last_context,
-        );
-    } else if use_cache
+    session.remember(
+        root,
+        &pack,
+        query_key,
+        &detail_key,
+        since_rev,
+        BTreeSet::new(),
+    );
+    if use_cache
         && !pack.stale
         && !pack.compact_coords_only
         && !pack.budget_exhausted
@@ -2455,6 +3501,7 @@ pub fn context(root: &Path, query: &str, max_tokens: usize) -> Result<ContextRes
         revision: rev.revision,
         indexed_at: rev.indexed_at,
         stale: pack.stale,
+        read_spans: pack.read_spans,
         compact_target: pack.compact_target,
     })
 }

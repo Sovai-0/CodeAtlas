@@ -1,7 +1,8 @@
 use crate::model::{
-    AnalysisBuilder, KIND_API_CLIENT, KIND_ASSET, KIND_CALL, KIND_IMPORT, KIND_INHERITS,
-    KIND_REFERENCES,
+    AnalysisBuilder, KIND_API_CLIENT, KIND_ASSET, KIND_CALL, KIND_DATABASE, KIND_DATAFLOW,
+    KIND_IMPORT, KIND_INHERITS, KIND_REFERENCES,
 };
+use atlas_contract::DataOperation;
 use std::collections::BTreeMap;
 use tree_sitter::Node;
 
@@ -103,6 +104,21 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
                 .map_or(file.as_str(), |scope| scope.id.as_str());
             let evidence = location(builder, node);
             builder.add_reference(id, callee.as_str(), KIND_CALL, evidence.clone());
+            if matches!(builder.language(), "JavaScript" | "TypeScript" | "TSX") {
+                if let Some((model, operation)) = prisma_operation(node, source) {
+                    let line = node.start_position().row as u32 + 1;
+                    let span = builder.span(line, line);
+                    for kind in [KIND_DATABASE, KIND_DATAFLOW] {
+                        builder.add_reference_with_operation(
+                            id,
+                            model,
+                            kind,
+                            span.clone(),
+                            operation,
+                        );
+                    }
+                }
+            }
             if parent.is_some()
                 && node.parent().is_some_and(|parent| {
                     matches!(
@@ -561,6 +577,177 @@ fn binding(
 pub fn field_text<'a>(node: Node<'_>, field: &str, source: &'a str) -> Option<&'a str> {
     node.child_by_field_name(field)
         .map(|child| text(child, source))
+}
+
+fn prisma_operation<'a>(
+    call: Node<'_>,
+    source: &'a str,
+) -> Option<(&'a str, Option<DataOperation>)> {
+    let method = call.child_by_field_name("function")?;
+    let model = method.child_by_field_name("object")?;
+    let receiver = model.child_by_field_name("object")?;
+    if receiver.kind() != "identifier" {
+        return None;
+    }
+    let client = text(receiver, source);
+    let model = text(model.child_by_field_name("property")?, source);
+    let operation = match text(method.child_by_field_name("property")?, source) {
+        "findMany" | "findUnique" | "findUniqueOrThrow" | "findFirst" | "findFirstOrThrow"
+        | "count" | "aggregate" | "groupBy" => DataOperation::Read,
+        "create"
+        | "createMany"
+        | "createManyAndReturn"
+        | "update"
+        | "updateMany"
+        | "updateManyAndReturn"
+        | "upsert"
+        | "delete"
+        | "deleteMany" => DataOperation::Write,
+        _ => return None,
+    };
+    match prisma_binding(call, source, client) {
+        Some(true) => Some((model, Some(operation))),
+        // Keep legacy model navigation for conventional global names. It supplies no
+        // read/write evidence without a binding; a shadowing non-Prisma local wins.
+        None if matches!(client, "prisma" | "db") => Some((model, None)),
+        _ => None,
+    }
+}
+
+fn prisma_binding(mut node: Node<'_>, source: &str, name: &str) -> Option<bool> {
+    while let Some(scope) = node.parent() {
+        node = scope;
+        if let Some(parameters) = scope
+            .child_by_field_name("parameters")
+            .or_else(|| scope.child_by_field_name("parameter"))
+        {
+            let mut cursor = parameters.walk();
+            let mut children = parameters.named_children(&mut cursor);
+            let first = if parameters.kind() == "identifier" {
+                Some(parameters)
+            } else {
+                children.next()
+            };
+            for param in first.into_iter().chain(children) {
+                let pattern = param.child_by_field_name("pattern").unwrap_or(param);
+                if text(pattern, source) != name {
+                    continue;
+                }
+                if let Some(ty) = param.child_by_field_name("type") {
+                    return Some(prisma_type(ty, source));
+                }
+                // Prisma supplies the first parameter of its inline transaction callback.
+                let transaction = scope
+                    .parent()
+                    .filter(|p| p.kind() == "arguments")
+                    .filter(|p| p.named_child(0) == Some(scope))
+                    .and_then(|p| p.parent())
+                    .and_then(|p| p.child_by_field_name("function"));
+                let is_transaction =
+                    matches!(scope.kind(), "arrow_function" | "function_expression")
+                        && Some(param) == first
+                        && transaction.is_some_and(|method| {
+                            method
+                                .child_by_field_name("property")
+                                .is_some_and(|property| text(property, source) == "$transaction")
+                                && method.child_by_field_name("object").is_some_and(|client| {
+                                    client.kind() == "identifier"
+                                        && prisma_binding(scope, source, text(client, source))
+                                            == Some(true)
+                                })
+                        });
+                return Some(is_transaction);
+            }
+        }
+        if !matches!(scope.kind(), "program" | "statement_block") {
+            continue;
+        }
+        let mut cursor = scope.walk();
+        for statement in scope.named_children(&mut cursor) {
+            let statement = if statement.kind() == "export_statement" {
+                statement
+                    .child_by_field_name("declaration")
+                    .unwrap_or(statement)
+            } else {
+                statement
+            };
+            if statement.kind() == "import_statement" {
+                let module = statement
+                    .child_by_field_name("source")
+                    .map(|m| text(m, source).trim_matches(['\'', '"']));
+                if module.is_some_and(|m| {
+                    m == "@prisma/client" || m.split('/').any(|s| matches!(s, "prisma" | "db"))
+                }) {
+                    let mut import = statement.walk();
+                    let clause = statement
+                        .named_children(&mut import)
+                        .find(|n| n.kind() == "import_clause");
+                    if let Some(clause) = clause {
+                        let mut bindings = clause.walk();
+                        for binding in clause.named_children(&mut bindings) {
+                            if binding.kind() == "identifier"
+                                && text(binding, source) == name
+                                && name == "prisma"
+                            {
+                                return Some(true);
+                            }
+                            let mut names = binding.walk();
+                            for specifier in binding.named_children(&mut names) {
+                                if specifier.kind() != "import_specifier" {
+                                    continue;
+                                }
+                                let Some(imported) = specifier.child_by_field_name("name") else {
+                                    continue;
+                                };
+                                let bound =
+                                    specifier.child_by_field_name("alias").unwrap_or(imported);
+                                if text(bound, source) == name && text(imported, source) == "prisma"
+                                {
+                                    return Some(true);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !matches!(
+                statement.kind(),
+                "lexical_declaration" | "variable_declaration"
+            ) {
+                continue;
+            }
+            let mut declarations = statement.walk();
+            for decl in statement.named_children(&mut declarations) {
+                if decl.kind() != "variable_declarator"
+                    || !decl
+                        .child_by_field_name("name")
+                        .is_some_and(|n| text(n, source) == name)
+                {
+                    continue;
+                }
+                return Some(
+                    decl.child_by_field_name("type")
+                        .is_some_and(|ty| prisma_type(ty, source))
+                        || decl.child_by_field_name("value").is_some_and(|value| {
+                            value.kind() == "new_expression"
+                                && value
+                                    .child_by_field_name("constructor")
+                                    .is_some_and(|ctor| {
+                                        matches!(
+                                            text(ctor, source),
+                                            "PrismaClient" | "Prisma.PrismaClient"
+                                        )
+                                    })
+                        }),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn prisma_type(node: Node<'_>, source: &str) -> bool {
+    text(node, source).trim().trim_start_matches(':').trim() == "Prisma.TransactionClient"
 }
 
 pub fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {

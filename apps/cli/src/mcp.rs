@@ -1,6 +1,6 @@
 use crate::{explain, progress_refresh, symbol};
 use anyhow::Result;
-use atlas_core::{delta, format, handoff, memory, ContextLevel, Relation};
+use atlas_core::{delta, format, handoff, memory, ContextLevel, ContextSession, Relation};
 use rmcp::{
     handler::server::wrapper::Parameters,
     model::{
@@ -16,6 +16,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -34,7 +35,7 @@ struct ContextArgs {
     level: Option<String>,
     /// BPE budget. One bare target span may exceed a small positive budget.
     max_tokens: Option<usize>,
-    /// Agent/session identifier to enable automatic Delta Context across turns.
+    /// Optional persistent session ID. If omitted, history lives in this server process.
     session_id: Option<String>,
     /// Optional explicit revision for delta attachment.
     since_rev: Option<u64>,
@@ -137,6 +138,7 @@ struct Atlas {
     explicit: Option<PathBuf>,
     startup: Option<PathBuf>,
     cached: Arc<Mutex<Option<PathBuf>>>,
+    context_sessions: Arc<Mutex<BTreeMap<PathBuf, ContextSession>>>,
 }
 
 pub async fn serve(explicit: Option<PathBuf>) -> Result<()> {
@@ -162,6 +164,7 @@ pub async fn serve(explicit: Option<PathBuf>) -> Result<()> {
         explicit,
         startup,
         cached: Arc::new(Mutex::new(None)),
+        context_sessions: Arc::default(),
     }
     .serve(stdio())
     .await?
@@ -238,6 +241,7 @@ impl Atlas {
             if atlas_core::has_index(&root) {
                 return Ok(root);
             }
+            self.context_sessions.lock().unwrap().remove(&root);
             return Err(ErrorData::invalid_params(NOT_INDEXED, None));
         }
         let supports_roots = context
@@ -264,7 +268,7 @@ impl Atlas {
     fn instructions(&self) -> String {
         match self.explicit.as_deref().or(self.startup.as_deref()) {
             Some(root) if atlas_core::has_index(root) => format!(
-                "Indexed workspace: {}. For code navigation use `atlas_context` with a short query, then read the cited line ranges. Omit `project` in this workspace.",
+                "Indexed workspace: {}. Start with `atlas_context` using a short query. Read the required `[read]` windows and short ranges around any remaining cited call sites, then answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. Omit `project` in this workspace.",
                 root.display()
             ),
             Some(_) => "CodeAtlas: this workspace is not indexed. Do not call CodeAtlas tools here.".into(),
@@ -301,15 +305,29 @@ impl Atlas {
         let level = ContextLevel::parse(args.level.as_deref());
         let budget = args.max_tokens.unwrap_or_else(|| level.default_budget());
         let scopes = args.scope_paths.unwrap_or_default();
-        let pack = atlas_core::build_context_pack(
-            &root,
-            &args.query,
-            level,
-            budget,
-            args.session_id.as_deref(),
-            args.since_rev,
-            &scopes,
-        )
+        let pack = if let Some(id) = args
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            atlas_core::build_context_pack(
+                &root,
+                &args.query,
+                level,
+                budget,
+                Some(id),
+                args.since_rev,
+                &scopes,
+            )
+        } else {
+            self.context_sessions
+                .lock()
+                .unwrap()
+                .entry(root.clone())
+                .or_default()
+                .build_context_pack(&root, &args.query, level, budget, args.since_rev, &scopes)
+        }
         .map_err(err_data)?;
 
         if wants_json(args.format.as_deref()) {

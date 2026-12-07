@@ -1,8 +1,7 @@
 <!-- codeatlas:begin -->
 ## CodeAtlas
 
-1. Call `atlas_context` directly on turn 1 with concise domain identifiers/nouns (do NOT inspect `ALL_TOOLS` schemas first — exact args: `{ query: string, project?: "<absolute workspace root>", level?: "L0"|"L1"|"L2"|"L3", max_tokens?: number, session_id?: string, scope_paths?: string[] }`; pass `project` on the first call).
-2. Batch graph lookups via `atlas_inspect({ target: "<symbol or path:symbol>", mode?: "impact"|"flow"|"callers"|"callees"|"deps"|"tests"|"symbol", depth?: 2, limit?: 25 })` and `atlas_search({ query: "<term>", mode?: "all"|"symbol"|"semantic", limit?: 15 })` in parallel (`Promise.all`).
-3. Read ONLY the cited `path:start-end` spans instead of broad `rg` sweeps across `src/`.
-4. Record key bug fixes or architectural choices via `atlas_memory({ action: "record", kind: "solved_bug"|"decision", title, summary, anchors })` (or `atlas_handoff`).
+1. Call `atlas_context` first with a few terms from the feature or symptom and any already known symbol. The default level is `L2`. Pass the absolute `project` path when the MCP server has no workspace.
+2. Read the relevant L2 `[read]` windows together when the reader accepts ranges. For any required step outside those windows, read a short range around its `[chain]` call site. Stop navigating when those lines answer the task. If a link is missing on a known target, use one `atlas_inspect` with a focused `mode` and small `limit`. For a missing target, use one targeted `atlas_search`. When the graph has a gap, limit local search to a cited file or an exact identifier.
+3. Record key bug fixes or architectural choices via `atlas_memory({ action: "record", kind: "solved_bug"|"decision", title, summary, anchors })` (or `atlas_handoff`).
 <!-- codeatlas:end -->

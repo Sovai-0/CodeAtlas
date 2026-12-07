@@ -231,6 +231,8 @@ pub struct SymbolChanges {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Change {
     pub revision: u64,
+    #[serde(default)]
+    pub analyzer_version: u32,
     pub indexed_at: u64,
     pub added: usize,
     pub modified: usize,
@@ -291,6 +293,7 @@ enum InspectedFile {
         analysis: Analysis,
         analysis_json: String,
         was_new: bool,
+        changed: bool,
     },
 }
 
@@ -343,6 +346,11 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     txn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
     let previous = last_change(&txn)?.unwrap_or_default();
+    let upgrade_analysis =
+        previous.revision > 0 && previous.analyzer_version < atlas_engine::ANALYZER_VERSION;
+    let needs_analysis = |path: &str| {
+        force_rebuild || (upgrade_analysis && atlas_engine::uses_prisma_analysis(path))
+    };
     let old = previous_files(&txn)?;
     let now_sec = now();
 
@@ -351,6 +359,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let total = discovered.len();
     let mut change = Change {
         warnings,
+        analyzer_version: atlas_engine::ANALYZER_VERSION,
         ..Change::default()
     };
 
@@ -360,7 +369,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
         if item.size > config.max_file_bytes {
             continue;
         }
-        if !force_rebuild {
+        if !needs_analysis(&item.relative) {
             if let Some(prev) = old.get(&item.relative) {
                 // Racy-clean stat skip: if mtime & size match and mtime is > 2s old, skip open/hash!
                 let safe_age =
@@ -406,7 +415,8 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
             };
             let hash = blake3::hash(&bytes).to_hex().to_string();
             let old_entry = old.get(&item.relative);
-            if !force_rebuild && old_entry.is_some_and(|prev| prev.hash == hash) {
+            let changed = old_entry.is_none_or(|prev| prev.hash != hash);
+            if !needs_analysis(&item.relative) && !changed {
                 return Ok(InspectedFile::UnchangedStatUpdate {
                     relative: item.relative,
                     size: item.size,
@@ -429,6 +439,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                 analysis,
                 analysis_json,
                 was_new: old_entry.is_none(),
+                changed,
             })
         })
         .collect();
@@ -464,6 +475,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                     analysis,
                     analysis_json,
                     was_new,
+                    changed,
                 } => {
                     seen.insert(relative.clone());
                     touched_paths_for_diff.insert(relative.clone(), analysis.nodes.clone());
@@ -487,7 +499,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                             .entry("added".into())
                             .or_default()
                             .push(relative);
-                    } else {
+                    } else if changed || force_rebuild {
                         change.modified += 1;
                         change
                             .paths
@@ -520,7 +532,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     }
 
     let first = previous.revision == 0 || schema_migrated;
-    if !first && change.parsed + change.removed == 0 && !force_rebuild {
+    if !first && change.parsed + change.removed == 0 && !force_rebuild && !upgrade_analysis {
         txn.commit()?;
         if !exports::is_published(&root, previous.revision) {
             exports::publish(&root, &db, &previous)?;
@@ -1016,6 +1028,7 @@ fn relationships(analyses: &BTreeMap<String, Analysis>, job: &IndexJob<'_>) -> R
                     confidence: Confidence::Explicit,
                     evidence: node.span.clone(),
                     reason: "File belongs to this project directory".into(),
+                    operation: None,
                 });
             }
             nodes.insert(node.id.clone(), node.clone());
@@ -1033,6 +1046,7 @@ fn relationships(analyses: &BTreeMap<String, Analysis>, job: &IndexJob<'_>) -> R
                 edge.evidence.path.clone(),
                 edge.evidence.start_line,
                 edge.evidence.end_line,
+                edge.operation,
             ))
     });
     let mut aggregate = BTreeMap::new();
@@ -1074,6 +1088,7 @@ fn relationships(analyses: &BTreeMap<String, Analysis>, job: &IndexJob<'_>) -> R
                     confidence: edge.confidence,
                     evidence: edge.evidence.clone(),
                     reason: format!("{}: {}", edge.kind, edge.reason),
+                    operation: None,
                 },
             );
         }

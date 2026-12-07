@@ -1,7 +1,7 @@
 use atlas_core::{
     build_context_pack, changes, context, delta, export_jsonl, format, graph, handoff,
     inspect_flow, install_agent_guide, memory, overview, remove_index_dir, search, semantic,
-    source, update, ContextLevel, GraphOptions, IndexJob,
+    source, update, ContextLevel, ContextSession, GraphOptions, IndexJob,
 };
 use std::{
     fs,
@@ -124,7 +124,10 @@ fn exclusion_redaction_and_explicit_guide_install() {
         "password = 'never_index_aa5ac'\ndef run(): return 1\n",
     )
     .unwrap();
-    fs::write(root.join("AGENTS.md"), "# Existing instructions\r\n").unwrap();
+    fs::write(
+        root.join("AGENTS.md"),
+        "# Existing instructions\r\n<!-- codeatlas:begin -->\r\nBatch graph lookups for every query.\r\n<!-- codeatlas:end -->\r\n# Local checks\r\n",
+    ).unwrap();
     refresh(root).unwrap();
     assert!(!source(root, "app.py", None, None)
         .unwrap()
@@ -138,7 +141,9 @@ fn exclusion_redaction_and_explicit_guide_install() {
     assert!(!install_agent_guide(root, "agents").unwrap().updated);
     let guide = fs::read_to_string(root.join("AGENTS.md")).unwrap();
     assert!(guide.starts_with("# Existing instructions\r\n"));
-    assert!(guide.contains("atlas_context"));
+    assert!(guide.contains("Read the relevant L2"));
+    assert!(!guide.contains("Batch graph lookups"));
+    assert!(guide.ends_with("\r\n# Local checks\r\n"));
     assert_eq!(guide.matches("<!-- codeatlas:begin -->").count(), 1);
 }
 
@@ -487,7 +492,8 @@ fn v030_strict_budget_cache_freshness_chain_test_slot_and_session_dedup() {
     assert!(
         s1_rep.repeat_unchanged
             && s1_rep.used_tokens < s1.used_tokens / 3
-            && s1_rep_acf.contains("transitions.ts:1-4"),
+            && s1_rep_acf.contains("transitions.ts:1-")
+            && s1_rep_acf.contains("booking.int.test.ts:"),
         "Repeat session response should be compact and preserve coordinates:\n{s1_rep_acf}"
     );
 
@@ -634,6 +640,7 @@ fn context_puts_runtime_before_verification_and_anchors_flow_to_that_result() {
     for (file, code) in [
         ("core/cache.py", "from core.disk import read_disk\n\ndef refresh_cache(path):\n    \"\"\"Check disk freshness before repeating a cached session.\"\"\"\n    return read_disk(path)\n"),
         ("core/disk.py", "def read_disk(path):\n    return path.read_bytes()\n"),
+        ("api.py", "from core.cache import refresh_cache\n\ndef handle(path):\n    return refresh_cache(path)\n"),
         ("scripts/eval_cache.py", "from core.cache import refresh_cache\n\ndef benchmark(path):\n    \"\"\"Search cache session repeat freshness chain disk tests.\"\"\"\n    return refresh_cache(path)\n"),
         ("tests/cache_test.py", "from core.cache import refresh_cache\n\ndef test_cache_session_repeat_freshness(path):\n    \"\"\"Search cache session repeat freshness chain disk tests.\"\"\"\n    assert refresh_cache(path)\n"),
     ] {
@@ -642,26 +649,78 @@ fn context_puts_runtime_before_verification_and_anchors_flow_to_that_result() {
     }
     refresh(root).unwrap();
 
-    let mixed = build_context_pack(
-        root,
-        "search cache session repeat freshness chain disk tests",
-        ContextLevel::L2,
-        1200,
-        None,
-        None,
-        &[],
-    )
-    .unwrap();
+    let query = "search cache session repeat freshness chain disk tests";
+    let mixed = build_context_pack(root, query, ContextLevel::L2, 1200, None, None, &[]).unwrap();
     let acf = format::render_context_acf(&mixed);
     assert_eq!(mixed.items[0].node.span.path, "core/cache.py", "{acf}");
     assert!(
         acf.contains("tests/cache_test.py") && !acf.contains("scripts/eval_cache.py"),
         "{acf}"
     );
+    assert_eq!(mixed.chain.len(), 2, "{acf}");
     assert!(
-        mixed.chain.is_empty(),
-        "Ordinary navigation should not attach a flow: {acf}"
+        mixed.chain[0].contains("handle") && mixed.chain[0].contains("read_disk"),
+        "{acf}"
     );
+    assert!(
+        mixed.chain[1].starts_with("~ test tests/cache_test.py:"),
+        "{acf}"
+    );
+    assert_eq!(
+        acf.matches("test_cache_session_repeat_freshness").count(),
+        1,
+        "{acf}"
+    );
+    assert!(mixed.items[0].relations.is_empty(), "{acf}");
+    assert!(acf.contains("[read]"), "{acf}");
+    assert!((1..=4).contains(&mixed.read_spans.len()));
+    assert!(mixed
+        .read_spans
+        .iter()
+        .all(|span| span.end_line - span.start_line < 25));
+
+    let mut automatic = ContextSession::default();
+    let first = automatic
+        .build_context_pack(root, query, ContextLevel::L2, 1200, None, &[])
+        .unwrap();
+    assert_eq!(first.chain, mixed.chain);
+    let repeat = automatic
+        .build_context_pack(root, query, ContextLevel::L2, 1200, None, &[])
+        .unwrap();
+    assert!(repeat.repeat_unchanged);
+    assert!(repeat
+        .repeat_spans
+        .iter()
+        .any(|span| span.starts_with("tests/cache_test.py:")));
+
+    let scoped = build_context_pack(
+        root,
+        query,
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &["core/cache.py".into()],
+    )
+    .unwrap();
+    assert_eq!(scoped.items[0].node.span.path, "core/cache.py");
+    assert!(scoped.chain.is_empty() && scoped.items[0].relations.is_empty());
+    assert!(scoped
+        .read_spans
+        .iter()
+        .all(|span| span.path == "core/cache.py"));
+
+    for max_tokens in [0, 60, 120, 200] {
+        let tight =
+            build_context_pack(root, query, ContextLevel::L2, max_tokens, None, None, &[]).unwrap();
+        assert!(tight.used_tokens <= max_tokens);
+        let text = format::render_context_acf(&tight);
+        if max_tokens == 0 {
+            assert!(text.is_empty());
+        } else {
+            assert!(text.contains("core/cache.py"), "{max_tokens}: {text}");
+        }
+    }
 
     let flow = build_context_pack(
         root,
@@ -691,6 +750,100 @@ fn context_puts_runtime_before_verification_and_anchors_flow_to_that_result() {
     )
     .unwrap();
     assert_eq!(tests.items[0].node.span.path, "tests/cache_test.py");
+}
+
+#[test]
+fn prisma_upgrade_recovers_mutations_with_line_evidence_and_lexical_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (path, source) in [
+        ("db.ts", "export const prisma = new PrismaClient();\n"),
+        ("schema.prisma", "model Ticket {\n  id Int @id\n  status String\n}\nmodel Audit {\n  id Int @id\n}\n"),
+        ("route.ts", "import { cancelTicketByLink } from './service';\nexport function POST() {\n  return cancelTicketByLink();\n}\n"),
+        ("service.ts", "import type { Prisma } from '@prisma/client';\nimport { prisma } from './db';\nexport function cancelTicketByLink() {\n  readTicket();\n  return commitStatus();\n}\nfunction readTicket() {\n  return prisma.ticket.findFirst();\n}\nfunction commitStatus() {\n  return prisma.$transaction(async transaction => {\n    await applyStatus(transaction);\n    return transaction.audit.create({ data: {} });\n  });\n}\nfunction applyStatus(connection: Prisma.TransactionClient) {\n  return connection.ticket.updateMany({ data: { status: 'CANCELLED' } });\n}\nfunction mock(connection: Fake) {\n  return connection.ticket.updateMany({ data: {} });\n}\nfunction shadow(prisma: Fake) {\n  return prisma.$transaction(tx => tx.ticket.deleteMany());\n}\n"),
+        ("ticket.test.ts", "import { cancelTicketByLink } from './service';\nit('cancellation persists status', async () => {\n  expect(await cancelTicketByLink()).toEqual('CANCELLED');\n});\n"),
+        ("unrelated.py", "def unrelated():\n    return 1\n"),
+    ] {
+        fs::write(root.join(path), source).unwrap();
+    }
+    let first = refresh(root).unwrap();
+    let db = rusqlite::Connection::open(root.join(".codeatlas/index.db")).unwrap();
+    db.execute(
+        "UPDATE revisions SET data=json_remove(data,'$.analyzer_version')",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE edges SET data=json_remove(data,'$.operation')", [])
+        .unwrap();
+    drop(db);
+
+    let query = "cancelTicketByLink cancellation ticket status database tests";
+    let old = build_context_pack(root, query, ContextLevel::L2, 1250, None, None, &[]).unwrap();
+    assert_eq!(old.missing_evidence.as_deref(), Some("write"));
+    let changed = refresh(root).unwrap();
+    assert_eq!(
+        (changed.revision, changed.parsed, changed.modified),
+        (first.revision + 1, 4, 0)
+    );
+    assert_eq!(refresh(root).unwrap().revision, changed.revision);
+    let db = rusqlite::Connection::open(root.join(".codeatlas/index.db")).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        2
+    );
+    let mut stmt = db
+        .prepare(
+            "SELECT start_line, json_extract(data,'$.operation') FROM edges
+         WHERE kind='database' AND evidence_path='service.ts' ORDER BY start_line",
+        )
+        .unwrap();
+    let effects = stmt
+        .query_map([], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        effects,
+        [
+            (8, "read".into()),
+            (13, "write".into()),
+            (17, "write".into())
+        ]
+    );
+
+    let pack = build_context_pack(root, query, ContextLevel::L2, 1250, None, None, &[]).unwrap();
+    let acf = format::render_context_acf(&pack);
+    assert!(
+        acf.contains("POST") && acf.contains("?inferred write"),
+        "{acf}"
+    );
+    assert!(
+        acf.contains("cancellation persists status") && pack.missing_evidence.is_none(),
+        "{acf}"
+    );
+    assert!(
+        pack.read_spans.iter().any(
+            |span| span.path == "service.ts" && (span.start_line..=span.end_line).contains(&17)
+        ),
+        "{acf}"
+    );
+    let scoped = build_context_pack(
+        root,
+        query,
+        ContextLevel::L2,
+        1250,
+        None,
+        None,
+        &["service.ts".into()],
+    )
+    .unwrap();
+    assert!(scoped
+        .read_spans
+        .iter()
+        .all(|span| span.path == "service.ts"));
+    assert!(!format::render_context_acf(&scoped).contains("schema.prisma"));
+    assert_eq!(scoped.missing_evidence.as_deref(), Some("write"));
 }
 
 #[test]

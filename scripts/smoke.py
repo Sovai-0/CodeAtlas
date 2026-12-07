@@ -126,6 +126,17 @@ def mcp(binary, root):
             )
             assert "@atlas project=" in ctx_out and "booking.py" in ctx_out and "[memory]" in ctx_out, ctx_out
 
+            context = {"query": "change booking status", "level": "L2", "max_tokens": 900}
+            automatic = call_text("atlas_context", context, 20)
+            assert "[chain]" in automatic and "[read]" in automatic and "repeat=1" not in automatic, automatic
+            repeated = call_text("atlas_context", {**context, "session_id": " "}, 21)
+            assert "repeat=1" in repeated and "booking.py:1-" in repeated, repeated
+            followup = call_text("atlas_context", {**context, "query": "booking status change"}, 22)
+            assert "[seen]" in followup and "repeat=1" not in followup, followup
+            (root / "staff.py").write_text((root / "staff.py").read_text(encoding="utf-8") + "\n# local change\n", encoding="utf-8")
+            stale = call_text("atlas_context", {**context, "query": "booking status change"}, 23)
+            assert "stale=1" in stale and "repeat=1" not in stale, stale
+
             # 3. Inspect execution flow
             flow_out = call_text(
                 "atlas_inspect",
@@ -154,7 +165,10 @@ def mcp(binary, root):
                 encoding="utf-8",
             )
             refreshed = call_text("atlas_refresh", {}, 7)
-            assert "parsed=1" in refreshed, refreshed
+            assert "parsed=2" in refreshed, refreshed
+
+            after_refresh = call_text("atlas_context", context, 24)
+            assert "rev=2" in after_refresh and "repeat=1" not in after_refresh and "[seen]" not in after_refresh, after_refresh
 
             delta_out = call_text("atlas_delta", {"session_id": "codex-smoke"}, 8)
             assert "!sig_changed:" in delta_out and "change_booking_status" in delta_out, delta_out
@@ -296,11 +310,35 @@ def verify_auto_workspace(binary, root):
     nested.mkdir()
     (nested / ".git").write_text("gitdir: ../worktree-metadata\n", encoding="utf-8")
     instructions, (auto,) = session(root, [search], client_name="codex-mcp-client")
-    assert "Indexed workspace:" in instructions, instructions
+    assert "[read]" in instructions and "one focused `atlas_inspect`" in instructions, instructions
     assert "booking.py" in auto["result"]["content"][0]["text"], auto
     instructions, (isolated,) = session(nested, [search], client_name="codex-mcp-client", expected_tools=set())
     assert "Do not call CodeAtlas tools" in instructions, instructions
     assert "error" in isolated and "not indexed" in isolated["error"]["message"], isolated
+
+    ctx = ("atlas_context", {"query": "change booking status"})
+    explicit = (ctx[0], {**ctx[1], "session_id": "durable-smoke"})
+
+    def body(response):
+        return response["result"]["content"][0]["text"]
+
+    with tempfile.TemporaryDirectory(prefix="codeatlas-other-index-") as directory:
+        other = Path(directory)
+        (other / "booking.py").write_text("def change_booking_status():\n    return 'other'\n", encoding="utf-8")
+        cli_json(binary, other, "index")
+        other_ctx = (ctx[0], {**ctx[1], "project": str(other)})
+        back_ctx = (ctx[0], {**ctx[1], "project": str(root)})
+        _, (first, repeat, first_other, repeat_other, back, explicit_first) = session(
+            root, [ctx, ctx, other_ctx, other_ctx, back_ctx, explicit]
+        )
+        assert "repeat=1" in body(repeat) and "repeat=1" in body(repeat_other) and "repeat=1" in body(back)
+        for fresh in (first, first_other, explicit_first):
+            assert "repeat=1" not in body(fresh) and "[seen]" not in body(fresh), fresh
+        assert not (other / ".codeatlas/runtime/sessions.jsonl").exists()
+
+    _, (new_process, explicit_repeat) = session(root, [ctx, explicit])
+    assert "repeat=1" not in body(new_process) and "[seen]" not in body(new_process), new_process
+    assert "repeat=1" in body(explicit_repeat), explicit_repeat
 
 
 def main():

@@ -1,4 +1,4 @@
-# CodeAtlas v0.3.3 Integration Contract
+# CodeAtlas v0.3.4 Integration Contract
 
 The Rust workspace uses `atlas-contract` (`SCHEMA_VERSION = 2`) for persisted per-file facts and graph DTOs. All paths in facts use forward slashes and are project-relative. Lines are one-based, inclusive. Node IDs stay stable when lines move. Symbol nodes carry `signature`, `doc`, `sig_hash`, and `body_hash` metadata so AST-level symbol diffs and semantic embeddings avoid recomputation when line numbers shift.
 
@@ -11,6 +11,8 @@ pub fn resolve(files: &std::collections::BTreeMap<String, atlas_contract::Analys
 ```
 
 Analyzes privacy-redacted content across 19 Tree-sitter grammars plus framework/manifest extractors. Established edge kinds: `contains`, `import`, `call`, `inherits`, `references`, `route`, `api_client`, `dataflow`, `database`, `test`, `asset`, `entry_point`, `external_dependency`. Confidence levels: `explicit`, `resolved`, `inferred`.
+
+Database and dataflow edges from Prisma calls can carry an optional `operation` of `read` or `write`, with the call site in `evidence`. Without that field the operation is unknown. The revision stores an analyzer version. The next normal update of an older index reanalyzes the affected JavaScript and TypeScript files and publishes their graph in the same SQLite transaction. SQLite stays at schema v2.
 
 ## MCP Protocol (7 Consolidated Tools, ACF Default)
 
@@ -28,7 +30,9 @@ Analyzes privacy-redacted content across 19 Tree-sitter grammars plus framework/
 
 `atlas_context` normally fits its ACF reply within `max_tokens`. If a positive budget cannot fit a useful result, it returns one target range without the usual sections. An exact path already present in the query is omitted from the text. If the caller needs the complete path, that single coordinate may exceed the budget. JSON exposes the same fallback as `compact_target` and reports the actual token count. A zero budget yields empty ACF.
 
-For mixed implementation and test queries, `atlas_context` prioritizes implementation and keeps a directly matching test when available. It expands execution chains for exact symbol lookups and explicit flow requests with a matching execution symbol.
+For mixed implementation and test queries, `atlas_context` prioritizes implementation and keeps a relevant test when available. Task-oriented `L2` can trace up to two upstream and three downstream hops and show a separate diagnostic branch when the graph supports it. Test candidates based on search are marked `[candidate]`. The optional JSON `read_spans` field and ACF `[read]` list at most four windows of at most 25 lines each. Symbol coordinates in `node.span` retain their full ranges. ACF `[next]` identifies evidence gaps and gives the corresponding targeted lookup.
+
+`atlas_context` uses process-local history per canonical project when `session_id` is omitted or blank. `[seen]` marks previously delivered detail. An identical, fresh repeat can return `repeat=1` with source windows. The freshness check includes files cited only in the chain. An explicit `session_id` keeps its persistent watermark and can still be passed to `atlas_delta`.
 
 ## Desktop Bridge (`apps/desktop` + `ui/`)
 

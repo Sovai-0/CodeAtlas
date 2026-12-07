@@ -9,6 +9,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tree_sitter::{Language, Parser};
 
+pub const ANALYZER_VERSION: u32 = 1;
+
+pub fn uses_prisma_analysis(path: &str) -> bool {
+    matches!(language(path).0, "JavaScript" | "TypeScript" | "TSX")
+}
+
 pub fn analyze(path: &str, source: &str) -> Analysis {
     let (name, grammar) = language(path);
     let mut builder = model::AnalysisBuilder::new(path, name, source);

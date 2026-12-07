@@ -128,6 +128,9 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
 
     if pack.items.is_empty() {
         out.push_str("[targets] none matched\n");
+        if !pack.omit_next && pack.missing_evidence.is_some() {
+            out.push_str("[next] Use atlas_search with a specific missing target.\n");
+        }
         return out;
     }
 
@@ -147,6 +150,13 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
             let alias = format!("F{}", file_aliases.len() + 1);
             file_aliases.insert(p.clone(), alias);
             file_order.push((p.clone(), lang.clone()));
+        }
+    }
+    for span in &pack.read_spans {
+        if !file_aliases.contains_key(&span.path) {
+            let alias = format!("F{}", file_aliases.len() + 1);
+            file_aliases.insert(span.path.clone(), alias);
+            file_order.push((span.path.clone(), String::new()));
         }
     }
 
@@ -178,6 +188,17 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
             out.push_str(&rendered);
             out.push('\n');
         }
+    }
+
+    if !pack.read_spans.is_empty() {
+        out.push_str("[read]");
+        for span in &pack.read_spans {
+            out.push_str(&format!(
+                " {}:{}-{}",
+                file_aliases[&span.path], span.start_line, span.end_line
+            ));
+        }
+        out.push('\n');
     }
 
     out.push_str("[focus]\n");
@@ -255,8 +276,15 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
     if !pack.omit_next {
         if pack.small_repo_complete {
             out.push_str("[complete] Small repo map complete; read target file lines directly.\n");
-        } else if pack.level == "L1" || pack.level == "L2" {
-            out.push_str("[next] Open cited F*:start-end lines directly to edit, or request level=L3 if inline code is needed.\n");
+        } else if pack.level == "L2" {
+            let next = match pack.missing_evidence.as_deref() {
+                Some("target") => "[next] Weak target evidence. Use atlas_search for the specific missing target.\n",
+                Some("write") => "[next] Write unconfirmed. Read [read]; for a missing link use atlas_inspect (flow, small limit).\n",
+                Some("relation") => "[next] Relation unconfirmed. Read [read]; use atlas_inspect for the specific missing link.\n",
+                _ if !pack.read_spans.is_empty() => "[next] Read [read] and short ranges around any required (at ...) sites. Answer when those lines cover the task.\n",
+                _ => "",
+            };
+            out.push_str(next);
         }
     }
     out

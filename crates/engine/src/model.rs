@@ -70,7 +70,14 @@ pub struct AnalysisBuilder {
     file_node_id: String,
     id_counts: BTreeMap<String, usize>,
     edge_keys: BTreeSet<(String, String, String, u32, u32)>,
-    ref_keys: BTreeSet<(String, String, String, u32, u32)>,
+    ref_keys: BTreeSet<(
+        String,
+        String,
+        String,
+        u32,
+        u32,
+        Option<atlas_contract::DataOperation>,
+    )>,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pub references: Vec<Reference>,
@@ -375,11 +382,23 @@ impl AnalysisBuilder {
                 confidence,
                 evidence,
                 reason: reason.into(),
+                operation: None,
             });
         }
     }
 
     pub fn add_reference(&mut self, source: &str, query: &str, kind: &str, evidence: Span) {
+        self.add_reference_with_operation(source, query, kind, evidence, None);
+    }
+
+    pub fn add_reference_with_operation(
+        &mut self,
+        source: &str,
+        query: &str,
+        kind: &str,
+        evidence: Span,
+        operation: Option<atlas_contract::DataOperation>,
+    ) {
         let q = query.trim();
         if source.is_empty() || q.is_empty() {
             return;
@@ -390,6 +409,7 @@ impl AnalysisBuilder {
             kind.to_string(),
             evidence.start_line,
             evidence.end_line,
+            operation,
         );
         if self.ref_keys.insert(key) {
             self.references.push(Reference {
@@ -397,6 +417,7 @@ impl AnalysisBuilder {
                 query: q.to_string(),
                 kind: kind.to_string(),
                 evidence,
+                operation,
             });
         }
     }

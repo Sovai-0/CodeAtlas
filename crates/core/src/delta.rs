@@ -22,6 +22,8 @@ pub struct SessionState {
     pub seen_node_hashes: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) last_context: Option<DeliveredContext>,
+    #[serde(default)]
+    pub(crate) seen_notes: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,6 +33,39 @@ pub(crate) struct DeliveredContext {
     pub files: BTreeSet<String>,
     #[serde(default)]
     pub used_tokens: usize,
+}
+
+impl SessionState {
+    pub(crate) fn record_delivery(
+        &mut self,
+        revision: u64,
+        delivered_nodes: &[String],
+        delivered_hashes: &BTreeMap<String, String>,
+        last_context: Option<DeliveredContext>,
+        delivered_notes: BTreeSet<String>,
+    ) {
+        if self.last_revision != revision {
+            self.seen_nodes.clear();
+            self.seen_node_hashes.clear();
+            self.seen_notes.clear();
+        }
+        let mut seen: BTreeSet<_> = self.seen_nodes.drain(..).collect();
+        for id in delivered_nodes {
+            if seen.len() < 500 {
+                seen.insert(id.clone());
+            }
+        }
+        for (id, hash) in delivered_hashes {
+            if self.seen_node_hashes.len() < 500 || self.seen_node_hashes.contains_key(id) {
+                self.seen_node_hashes.insert(id.clone(), hash.clone());
+            }
+        }
+        self.seen_nodes = seen.into_iter().collect();
+        self.last_revision = revision;
+        self.updated_at = now();
+        self.last_context = last_context;
+        self.seen_notes.extend(delivered_notes);
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,6 +131,7 @@ pub fn record_session_watermark(
         delivered_nodes,
         &BTreeMap::new(),
         None,
+        BTreeSet::new(),
     )
 }
 
@@ -107,6 +143,7 @@ pub(crate) fn record_session_context(
     delivered_nodes: &[String],
     delivered_hashes: &BTreeMap<String, String>,
     last_context: Option<DeliveredContext>,
+    delivered_notes: BTreeSet<String>,
 ) -> Result<()> {
     let clean_id = session_id.trim();
     if clean_id.is_empty() {
@@ -114,36 +151,15 @@ pub(crate) fn record_session_context(
     }
     validate_index_dir(root)?;
     let mut sessions = read_sessions(root)?;
-    let prev_same_rev = sessions
-        .get(clean_id)
-        .filter(|prev| prev.last_revision == revision);
-    let mut merged_seen: BTreeSet<String> = prev_same_rev
-        .map(|prev| prev.seen_nodes.iter().cloned().collect())
-        .unwrap_or_default();
-    let mut merged_hashes: BTreeMap<String, String> = prev_same_rev
-        .map(|prev| prev.seen_node_hashes.clone())
-        .unwrap_or_default();
-    for id in delivered_nodes {
-        if merged_seen.len() < 500 {
-            merged_seen.insert(id.clone());
-        }
-    }
-    for (id, h) in delivered_hashes {
-        if merged_hashes.len() < 500 {
-            merged_hashes.insert(id.clone(), h.clone());
-        }
-    }
-    sessions.insert(
-        clean_id.to_string(),
-        SessionState {
-            session_id: clean_id.to_string(),
-            agent: agent.to_string(),
-            last_revision: revision,
-            updated_at: now(),
-            seen_nodes: merged_seen.into_iter().collect(),
-            seen_node_hashes: merged_hashes,
-            last_context,
-        },
+    let state = sessions.entry(clean_id.to_string()).or_default();
+    state.session_id = clean_id.to_string();
+    state.agent = agent.to_string();
+    state.record_delivery(
+        revision,
+        delivered_nodes,
+        delivered_hashes,
+        last_context,
+        delivered_notes,
     );
     // Prune oldest sessions if > 60
     let mut list: Vec<SessionState> = sessions.into_values().collect();

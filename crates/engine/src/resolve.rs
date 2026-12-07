@@ -149,6 +149,7 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
                                 confidence: Confidence::Resolved,
                                 evidence: reference.evidence.clone(),
                                 reason: "Call result is returned or assigned in this symbol".into(),
+                                operation: None,
                             });
                         }
                     }
@@ -580,6 +581,7 @@ fn edge(
         confidence,
         evidence: reference.evidence.clone(),
         reason: reason.into(),
+        operation: reference.operation,
     }
 }
 
