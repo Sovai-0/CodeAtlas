@@ -719,6 +719,50 @@ fn search_hybrid(
             node_cache.insert(node.id.clone(), node);
         }
 
+        // Exact identifier tokens inside multi-word queries (e.g. `atlas_context`, `cancelOrderByToken`)
+        let raw_identifiers: Vec<String> = normalized
+            .split_whitespace()
+            .map(|tok| {
+                tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+                    .to_string()
+            })
+            .filter(|tok| {
+                tok.len() >= 4
+                    && (tok.contains('_')
+                        || (tok.chars().any(char::is_uppercase)
+                            && tok.chars().any(char::is_lowercase)))
+            })
+            .collect();
+        if !raw_identifiers.is_empty() {
+            let mut ident_stmt = db.prepare_cached(
+                r"SELECT data FROM nodes
+                  WHERE name = ?1 COLLATE NOCASE
+                    AND kind NOT IN ('file','module')
+                  ORDER BY (kind = 'test') ASC, length(path), start_line LIMIT 6",
+            )?;
+            for ident in raw_identifiers.iter().take(4) {
+                let rows = ident_stmt.query_map(params![ident], row_json::<Node>)?;
+                for (rank, row) in rows.enumerate() {
+                    let node = row?;
+                    if !path_in_scope(&node.span.path, scope_paths) {
+                        continue;
+                    }
+                    let t_mult = if !test_requested && is_test_node(&node) {
+                        0.30
+                    } else {
+                        1.0
+                    };
+                    *rrf_scores.entry(node.id.clone()).or_default() +=
+                        (2.85 * t_mult) / (rrf_k + rank as f64 + 1.0);
+                    sources.entry(node.id.clone()).or_default().insert("symbol");
+                    line_hints
+                        .entry(node.id.clone())
+                        .or_insert(node.span.start_line);
+                    node_cache.insert(node.id.clone(), node);
+                }
+            }
+        }
+
         // Per-word indexed symbol lookup
         let mut word_stmt = db.prepare_cached(
             r"SELECT data FROM nodes
@@ -1093,12 +1137,26 @@ fn search_hybrid(
     // Normalize top score to [0.0 .. 1.0] scale for clean display & relevance cutoff
     if implementation_first {
         for (id, score) in &mut rrf_scores {
-            if node_cache.get(id).is_some_and(is_supporting_node)
-                && !sources
-                    .get(id)
-                    .is_some_and(|signals| signals.contains("exact"))
-            {
-                *score *= 0.30;
+            let is_exact = sources
+                .get(id)
+                .is_some_and(|signals| signals.contains("exact"));
+            if is_exact {
+                continue;
+            }
+            if let Some(node) = node_cache.get(id) {
+                if is_supporting_node(node) {
+                    *score *= 0.30;
+                } else if matches!(node.kind.as_str(), "file" | "module") {
+                    *score *= if is_barrel_path(&node.span.path) {
+                        0.24
+                    } else {
+                        0.42
+                    };
+                } else if node.kind == "type"
+                    && node.span.end_line <= node.span.start_line.saturating_add(2)
+                {
+                    *score *= 0.58;
+                }
             }
         }
     }
@@ -1214,6 +1272,20 @@ fn is_tooling_node(node: &Node) -> bool {
     matches!(first, "scripts" | "benches" | "benchmarks")
         || path.contains("/benches/")
         || matches!(node.name.as_str(), "benchmark" | "run_benchmark")
+}
+
+fn is_barrel_path(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        base,
+        "index.ts"
+            | "index.tsx"
+            | "index.js"
+            | "index.jsx"
+            | "index.mjs"
+            | "mod.rs"
+            | "__init__.py"
+    )
 }
 
 fn is_supporting_node(node: &Node) -> bool {
@@ -1394,6 +1466,13 @@ fn edge_signal_score(edge: &Edge, anchor: &Node, other: &Node, incoming: bool) -
             || opath.contains("webhook")
         {
             score += 45;
+        } else if opath.contains("/cli/")
+            || opath.ends_with("/mcp.rs")
+            || opath.ends_with("/main.rs")
+            || opath.contains("/controllers/")
+            || opath.contains("/commands/")
+        {
+            score += 36;
         } else if opath.contains("action")
             || opath.contains("handler")
             || opath.contains("cards/")
@@ -1426,9 +1505,19 @@ fn edge_signal_score(edge: &Edge, anchor: &Node, other: &Node, incoming: bool) -
         ]
         .iter()
         .any(|v| oname.contains(v));
-        let guard_verb = ["authorize", "guard", "validate", "parse", "verify"]
-            .iter()
-            .any(|v| oname.contains(v));
+        let guard_verb = [
+            "authorize",
+            "guard",
+            "validate",
+            "parse",
+            "verify",
+            "stale",
+            "fresh",
+            "expir",
+            "check",
+        ]
+        .iter()
+        .any(|v| oname.contains(v));
         let dto_noise = oname.starts_with("to") && oname.ends_with("dto")
             || oname.starts_with("load") && oname.ends_with("dto")
             || oname.starts_with("format");
@@ -1805,12 +1894,37 @@ struct ChainHop {
     rank: i32,
 }
 
+fn specific_lexical_score(text: &str, terms: &[String]) -> i32 {
+    let name_terms = searchable(text).to_lowercase();
+    terms
+        .iter()
+        .map(|term| {
+            let matched = name_terms
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| {
+                    word.starts_with(term.as_str()) || (word.len() >= 4 && term.starts_with(word))
+                });
+            if !matched {
+                0
+            } else if matches!(
+                term.as_str(),
+                "file" | "files" | "data" | "item" | "items" | "node" | "nodes" | "test" | "tests"
+            ) {
+                6
+            } else {
+                16
+            }
+        })
+        .sum()
+}
+
 fn chain_neighbors(
     db: &Connection,
     anchor: &Node,
     incoming: bool,
     includes: impl Fn(&Node, &Edge) -> bool,
     terms: &[String],
+    candidate_affinity: &BTreeMap<String, i32>,
 ) -> Result<Vec<ChainHop>> {
     let kinds: &[&str] = if incoming {
         &["route", "api_client", "entry_point", "call"]
@@ -1830,8 +1944,9 @@ fn chain_neighbors(
         {
             continue;
         }
-        let affinity = lexical_overlap(&node.name, terms) as i32;
-        let rank = edge_signal_score(&edge, anchor, &node, incoming) + 12 * affinity;
+        let lexical = specific_lexical_score(&node.name, terms);
+        let semantic_boost = candidate_affinity.get(&node.id).copied().unwrap_or(0);
+        let rank = edge_signal_score(&edge, anchor, &node, incoming) + lexical + semantic_boost;
         hops.push(ChainHop { node, edge, rank });
     }
     hops.sort_by(|a, b| {
@@ -1910,6 +2025,7 @@ fn choose_downstream(
     anchor: &Node,
     includes: &impl Fn(&Node, &Edge) -> bool,
     terms: &[String],
+    candidate_affinity: &BTreeMap<String, i32>,
     goal: EvidenceGoal,
     diagnostic: &[&str],
     depth: usize,
@@ -1919,7 +2035,7 @@ fn choose_downstream(
     if depth == 0 {
         return Ok(best);
     }
-    let mut neighbors = chain_neighbors(db, anchor, false, includes, terms)?;
+    let mut neighbors = chain_neighbors(db, anchor, false, includes, terms, candidate_affinity)?;
     neighbors.retain(|hop| !visited.contains(&hop.node.id) && hop.rank >= 12);
     if goal == EvidenceGoal::Write {
         // Keep a proven mutation in the beam even when its model name is generic.
@@ -1949,6 +2065,7 @@ fn choose_downstream(
                 &hop.node,
                 includes,
                 terms,
+                candidate_affinity,
                 goal,
                 diagnostic,
                 depth - 1,
@@ -1967,7 +2084,7 @@ fn choose_downstream(
             }
             _ => 0,
         };
-        let overlap = lexical_overlap(&hop.node.name, terms) as i32;
+        let specific = specific_lexical_score(&hop.node.name, terms);
         let rank =
             if goal == EvidenceGoal::Write && hop.edge.operation == Some(DataOperation::Write) {
                 24 * i32::from(
@@ -1976,7 +2093,7 @@ fn choose_downstream(
                         .any(|term| term.eq_ignore_ascii_case(&hop.node.name)),
                 )
             } else if goal == EvidenceGoal::Diagnose {
-                5 + 16 * overlap + hop.rank / 5
+                5 + specific + hop.rank / 4
             } else {
                 hop.rank / 2
             };
@@ -2001,6 +2118,7 @@ fn build_evidence_chain(
     query: &str,
     max_hops: usize,
     goal: EvidenceGoal,
+    candidate_affinity: &BTreeMap<String, i32>,
 ) -> Result<EvidenceChain> {
     let terms = navigation_terms(&tokens(query));
     let diagnostic = diagnostic_terms(query);
@@ -2016,7 +2134,8 @@ fn build_evidence_chain(
         if is_chain_entry(current) {
             break;
         }
-        let mut neighbors = chain_neighbors(db, current, true, includes, &terms)?;
+        let mut neighbors =
+            chain_neighbors(db, current, true, includes, &terms, candidate_affinity)?;
         if goal == EvidenceGoal::Diagnose
             && terms
                 .iter()
@@ -2060,6 +2179,7 @@ fn build_evidence_chain(
         anchor,
         &includes,
         &terms,
+        candidate_affinity,
         goal,
         diagnostic,
         max_hops,
@@ -2086,7 +2206,7 @@ fn build_evidence_chain(
             .chain(upstream.iter().map(|hop| &hop.node))
             .chain(downstream.iter().map(|hop| &hop.node))
         {
-            let neighbors = chain_neighbors(db, from, false, includes, &terms)?;
+            let neighbors = chain_neighbors(db, from, false, includes, &terms, candidate_affinity)?;
             for hop in neighbors
                 .into_iter()
                 .filter(|hop| hop.edge.kind == "call" && !visited.contains(&hop.node.id))
@@ -2285,124 +2405,261 @@ fn context_read_spans(
     let terms = tokens(query);
     let mut result = Vec::<Span>::new();
     let mut files = BTreeMap::<String, String>::new();
-    let mut window =
-        |path: &str, line: u32, before: u32, diagnostic: Option<&Span>| -> Result<()> {
-            if !files.contains_key(path) {
-                files.insert(
-                    path.to_string(),
-                    stored_file(db, path)?
-                        .map(|(_, text, _)| text)
-                        .unwrap_or_default(),
-                );
-            }
-            let source = &files[path];
-            let len = source.lines().count() as u32;
-            if len == 0 || line == 0 {
-                return Ok(());
-            }
-            let line = diagnostic
-                .and_then(|span| {
-                    let behavior = diagnostic_terms(query);
-                    source
-                        .lines()
-                        .enumerate()
-                        .skip(span.start_line.saturating_sub(1) as usize)
-                        .take(span.end_line.saturating_sub(span.start_line) as usize + 1)
-                        .filter_map(|(index, text)| {
-                            let trimmed = text.trim();
-                            if !(trimmed.starts_with("if ")
-                                || trimmed.starts_with("if(")
-                                || trimmed.contains("=>")
-                                || trimmed.starts_with("match "))
-                            {
-                                return None;
-                            }
-                            let score = lexical_overlap(trimmed, &terms)
-                                + 5 * usize::from(
-                                    behavior
-                                        .iter()
-                                        .any(|term| trimmed.to_lowercase().contains(term)),
-                                );
-                            (score >= 2).then_some((
-                                score,
-                                (index as u32 + 1).abs_diff(line),
-                                index as u32 + 1,
-                            ))
-                        })
-                        .max_by_key(|(score, distance, _)| (*score, std::cmp::Reverse(*distance)))
-                        .map(|(_, _, line)| line)
-                })
-                .unwrap_or(line)
-                .min(len);
-            let start = line.saturating_sub(before).max(1);
-            let end = start.saturating_add(24).min(len);
-            if result
-                .iter()
-                .any(|span| span.path == path && (span.start_line..=span.end_line).contains(&line))
-            {
-                return Ok(());
-            }
-            let mut span = Span {
-                path: path.to_string(),
-                start_line: start,
-                end_line: end,
-            };
-            for prior in result.iter().filter(|prior| prior.path == path) {
-                if prior.end_line < line {
-                    span.start_line = span.start_line.max(prior.end_line + 1);
-                } else if prior.start_line > line {
-                    span.end_line = span.end_line.min(prior.start_line - 1);
-                }
-            }
-            if result.len() < 4 {
-                result.push(span);
-            }
-            Ok(())
+    let mut window = |path: &str,
+                      line: u32,
+                      before: u32,
+                      span_lines: u32,
+                      diagnostic: Option<&Span>|
+     -> Result<()> {
+        if !files.contains_key(path) {
+            files.insert(
+                path.to_string(),
+                stored_file(db, path)?
+                    .map(|(_, text, _)| text)
+                    .unwrap_or_default(),
+            );
+        }
+        let source = &files[path];
+        let len = source.lines().count() as u32;
+        if len == 0 || line == 0 {
+            return Ok(());
+        }
+        let line = diagnostic
+            .and_then(|span| {
+                let behavior = diagnostic_terms(query);
+                source
+                    .lines()
+                    .enumerate()
+                    .skip(span.start_line.saturating_sub(1) as usize)
+                    .take(span.end_line.saturating_sub(span.start_line) as usize + 1)
+                    .filter_map(|(index, text)| {
+                        let trimmed = text.trim();
+                        if !(trimmed.starts_with("if ")
+                            || trimmed.starts_with("if(")
+                            || trimmed.contains("=>")
+                            || trimmed.starts_with("match "))
+                        {
+                            return None;
+                        }
+                        let score = lexical_overlap(trimmed, &terms)
+                            + 5 * usize::from(
+                                behavior
+                                    .iter()
+                                    .any(|term| trimmed.to_lowercase().contains(term)),
+                            );
+                        (score >= 2).then_some((
+                            score,
+                            (index as u32 + 1).abs_diff(line),
+                            index as u32 + 1,
+                        ))
+                    })
+                    .max_by_key(|(score, distance, _)| (*score, std::cmp::Reverse(*distance)))
+                    .map(|(_, _, line)| line)
+            })
+            .unwrap_or(line)
+            .min(len);
+        let start = line.saturating_sub(before).max(1);
+        let end = start.saturating_add(span_lines).min(len);
+        if result
+            .iter()
+            .any(|span| span.path == path && (span.start_line..=span.end_line).contains(&line))
+        {
+            return Ok(());
+        }
+        let mut span = Span {
+            path: path.to_string(),
+            start_line: start,
+            end_line: end,
         };
+        for prior in result.iter().filter(|prior| prior.path == path) {
+            if prior.end_line < line {
+                span.start_line = span.start_line.max(prior.end_line + 1);
+            } else if prior.start_line > line {
+                span.end_line = span.end_line.min(prior.start_line - 1);
+            }
+        }
+        if result.len() < 4 {
+            result.push(span);
+        }
+        Ok(())
+    };
+    let anchor_extent = anchor
+        .node
+        .span
+        .end_line
+        .saturating_sub(anchor.node.span.start_line);
+    let primary_window_span = if anchor_extent > 80 { 47 } else { 24 };
     window(
         &anchor.node.span.path,
         anchor.evidence_line,
         6,
+        primary_window_span,
         (goal == EvidenceGoal::Diagnose).then_some(&anchor.node.span),
     )?;
     if let Some((path, line)) = test {
-        window(&path, line, 1, None)?;
+        let test_span_lines = if anchor_extent > 80 { 35 } else { 24 };
+        window(&path, line, 2, test_span_lines, None)?;
     }
     for evidence in &chain.reads {
-        window(&evidence.path, evidence.start_line, 4, None)?;
+        window(&evidence.path, evidence.start_line, 4, 24, None)?;
     }
     Ok(result)
 }
 
-fn add_test_candidate(
+fn strip_quoted_literals(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut in_quote = false;
+    let mut prev_escape = false;
+    for ch in line.chars() {
+        if ch == '"' && !prev_escape {
+            in_quote = !in_quote;
+            out.push(' ');
+            continue;
+        }
+        prev_escape = in_quote && ch == '\\' && !prev_escape;
+        if !in_quote {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn select_best_test_candidate(
     db: &Connection,
-    chain: &mut EvidenceChain,
-    candidate: &RankedCandidate,
+    pool: &[RankedCandidate],
+    anchor: &Node,
+    scope_paths: &[String],
     query: &str,
-) -> Result<()> {
-    let node = &candidate.node;
-    let terms = diagnostic_terms(query);
-    let mut line = candidate.evidence_line;
-    if !terms.is_empty() {
-        if let Some((_, text, _)) = stored_file(db, &node.span.path)? {
-            let span = &node.span;
-            let body = slice(&text, span.start_line, span.end_line).0;
-            if let Some(offset) = body.lines().position(|line| {
-                let lower = line.to_lowercase();
-                (lower.contains("assert") || lower.contains("expect"))
-                    && terms.iter().any(|term| lower.contains(term))
+    goal: EvidenceGoal,
+) -> Result<Option<(RankedCandidate, u32)>> {
+    let terms = navigation_terms(&tokens(query));
+    let diagnostic = diagnostic_terms(query);
+    let mut combined: Vec<RankedCandidate> = pool.to_vec();
+
+    // Also include tests in the repository whose FTS body directly mentions `anchor.name`
+    let anchor_words = tokens(&anchor.name);
+    let anchor_fts = anchor_words
+        .iter()
+        .take(5)
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    if !anchor_fts.is_empty() {
+        if let Ok(mut stmt) = db.prepare_cached(
+            "SELECT DISTINCT path, line FROM text_search WHERE text_search MATCH ?1 LIMIT 40",
+        ) {
+            if let Ok(rows) = stmt.query_map([anchor_fts], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
             }) {
-                line = span.start_line + offset as u32;
+                let mut span_stmt = db.prepare_cached(
+                    "SELECT data FROM nodes
+                     WHERE path = ?1 AND kind != 'file' AND start_line <= ?2 AND end_line >= ?2
+                     ORDER BY (end_line - start_line) ASC LIMIT 1",
+                )?;
+                for (path, line) in rows.flatten() {
+                    if !frameworks_like_test(&path) || !path_in_scope(&path, scope_paths) {
+                        continue;
+                    }
+                    if let Ok(Some(node)) = span_stmt
+                        .query_row(params![path, line], row_json::<Node>)
+                        .optional()
+                    {
+                        if !combined.iter().any(|c| c.node.id == node.id) {
+                            combined.push(RankedCandidate {
+                                evidence_line: line,
+                                lexical_terms: 2,
+                                node,
+                                score: 0.55,
+                                reason: "bm25".into(),
+                            });
+                        }
+                    }
+                }
             }
         }
     }
+
+    let mut best: Option<(i32, RankedCandidate, u32)> = None;
+    let mut file_cache: BTreeMap<String, String> = BTreeMap::new();
+
+    for candidate in &combined {
+        if !is_test_node(&candidate.node)
+            || candidate.node.kind == "file"
+            || !has_direct_evidence(candidate)
+        {
+            continue;
+        }
+        let path = &candidate.node.span.path;
+        if !file_cache.contains_key(path) {
+            file_cache.insert(
+                path.clone(),
+                stored_file(db, path)?
+                    .map(|(_, text, _)| text)
+                    .unwrap_or_default(),
+            );
+        }
+        let text = &file_cache[path];
+        let body = slice(
+            text,
+            candidate.node.span.start_line,
+            candidate.node.span.end_line,
+        )
+        .0;
+
+        let code_only_lines: Vec<String> = body.lines().map(strip_quoted_literals).collect();
+        let code_body = code_only_lines.join("\n");
+        let calls_anchor = code_body.contains(&anchor.name);
+        let mutates_disk_or_state = code_body.contains("fs::write")
+            || code_body.contains("write_all")
+            || code_body.contains(".update")
+            || code_body.contains(".create");
+
+        let mut best_assert_line = candidate.evidence_line;
+        let mut best_assert_score = 0i32;
+        for (offset, code_line) in code_only_lines.iter().enumerate() {
+            let lower = code_line.to_lowercase();
+            if lower.contains("assert") || lower.contains("expect") {
+                let end_idx = (offset + 4).min(code_only_lines.len());
+                let block = code_only_lines[offset..end_idx].join(" ").to_lowercase();
+                let diag_hit = i32::from(diagnostic.iter().any(|t| block.contains(t)));
+                let term_hit = specific_lexical_score(&block, &terms);
+                let line_sc = 55 * diag_hit + term_hit;
+                if line_sc > best_assert_score {
+                    best_assert_score = line_sc;
+                    best_assert_line = candidate.node.span.start_line + offset as u32;
+                }
+            }
+        }
+
+        let score = (candidate.score * 20.0) as i32
+            + if calls_anchor { 55 } else { -25 }
+            + if goal == EvidenceGoal::Diagnose && mutates_disk_or_state {
+                18
+            } else {
+                0
+            }
+            + test_evidence_score(&code_body, goal, diagnostic) / 2
+            + best_assert_score
+            + specific_lexical_score(&candidate.node.name, &terms);
+
+        if best.as_ref().is_none_or(|(b_sc, _, _)| score > *b_sc) {
+            best = Some((score, candidate.clone(), best_assert_line));
+        }
+    }
+
+    Ok(best
+        .filter(|(score, _, _)| *score >= 25)
+        .map(|(_, cand, line)| (cand, line)))
+}
+
+fn add_test_candidate(chain: &mut EvidenceChain, candidate: &RankedCandidate, line: u32) {
+    let node = &candidate.node;
     let path = node.span.path.clone();
     chain
         .lines
         .push(format!("~ test {path}:{line} {} [candidate]", node.name));
     chain.files.push((path.clone(), node.language.clone()));
     chain.test_span = Some((path, line));
-    Ok(())
 }
 
 fn referenced_files(pack: &ContextPack) -> BTreeSet<String> {
@@ -2889,7 +3146,7 @@ fn build_context(
     let rev = index::last_change(&db)?.context("Index is not ready")?;
     let max_tokens = max_tokens.min(100_000);
     let detail_key =
-        serde_json::to_string(&("context-v8", level.as_str(), max_tokens, scope_paths))?;
+        serde_json::to_string(&("context-v9", level.as_str(), max_tokens, scope_paths))?;
     let query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
 
     let prev_session = session.previous(root, &db, &rev)?;
@@ -3212,39 +3469,49 @@ fn build_context(
     let compact_chain =
         level == ContextLevel::L2 && implementation_first && !is_exact && !small_repo;
     let chain_search = level.includes_graph() && (compact_chain || is_flow || is_exact);
+    let candidate_affinity: BTreeMap<String, i32> = candidates
+        .iter()
+        .filter(|c| {
+            c.score >= 0.45
+                && !matches!(c.node.kind.as_str(), "file" | "module")
+                && !is_test_node(&c.node)
+        })
+        .map(|c| (c.node.id.clone(), ((c.score * 22.0) as i32).max(6)))
+        .collect();
     let mut chain = EvidenceChain::default();
     let mut best_chain = None;
     if chain_search {
-        for (index, candidate) in candidates
+        let viable_indices: Vec<usize> = candidates
             .iter()
-            .take(if compact_chain { 3 } else { 1 })
             .enumerate()
-        {
-            if !has_direct_evidence(candidate)
-                || matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
-                || is_test_node(&candidate.node)
-                || (implementation_first && is_supporting_node(&candidate.node))
-            {
-                continue;
-            }
+            .filter(|(_, candidate)| {
+                has_direct_evidence(candidate)
+                    && !matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
+                    && !is_test_node(&candidate.node)
+                    && (!implementation_first || !is_supporting_node(&candidate.node))
+            })
+            .map(|(index, _)| index)
+            .take(if compact_chain { 3 } else { 1 })
+            .collect();
+        for index in viable_indices {
+            let candidate = &candidates[index];
             let evidence = build_evidence_chain(
                 &db,
                 &candidate.node,
                 scope_paths,
                 implementation_first,
                 query,
-                if !compact_chain || is_flow {
-                    2
-                } else if goal == EvidenceGoal::Navigate {
-                    1
-                } else {
+                if compact_chain && goal != EvidenceGoal::Navigate && !is_flow {
                     3
+                } else {
+                    2
                 },
                 goal,
+                &candidate_affinity,
             )?;
             let score = (candidate.score * 120.0) as i32
                 + if goal == EvidenceGoal::Navigate {
-                    0
+                    (evidence.relevance / 3).min(24)
                 } else {
                     evidence.relevance
                 };
@@ -3286,26 +3553,35 @@ fn build_context(
         && chain.test_span.is_none()
         && (goal == EvidenceGoal::Diagnose || tokens(query).iter().any(|term| is_test_term(term)))
     {
-        let eligible = |candidate: &&RankedCandidate| {
-            is_test_node(&candidate.node)
-                && candidate.node.kind != "file"
-                && has_direct_evidence(candidate)
-        };
-        if let Some(test) = candidates.iter().find(eligible) {
-            add_test_candidate(&db, &mut chain, test, query)?;
-        } else if let Some(test) = search_hybrid(
-            &db,
-            Some(root),
-            &format!("{query} test"),
-            "all",
-            12,
-            scope_paths,
-            false,
-        )?
-        .iter()
-        .find(eligible)
-        {
-            add_test_candidate(&db, &mut chain, test, query)?;
+        if let Some(anchor_cand) = candidates.first() {
+            let anchor_node = anchor_cand.node.clone();
+            let mut test_pool: Vec<RankedCandidate> = candidates
+                .iter()
+                .filter(|c| is_test_node(&c.node))
+                .cloned()
+                .collect();
+            let extra_tests = search_hybrid(
+                &db,
+                Some(root),
+                &format!("{query} {} test", anchor_node.name),
+                "all",
+                12,
+                scope_paths,
+                false,
+            )?;
+            for t in extra_tests {
+                if !test_pool
+                    .iter()
+                    .any(|existing| existing.node.id == t.node.id)
+                {
+                    test_pool.push(t);
+                }
+            }
+            if let Some((best_test, test_line)) =
+                select_best_test_candidate(&db, &test_pool, &anchor_node, scope_paths, query, goal)?
+            {
+                add_test_candidate(&mut chain, &best_test, test_line);
+            }
         }
     }
     let compact_chain_has_test = compact_chain && chain.test_span.is_some();
@@ -3313,15 +3589,15 @@ fn build_context(
         let anchor = candidates.remove(0);
         candidates.retain(|candidate| {
             !is_test_node(&candidate.node)
-                && candidate.node.kind != "file"
+                && !matches!(candidate.node.kind.as_str(), "file" | "module" | "type")
+                && candidate.score >= 0.48
+                && has_direct_evidence(candidate)
                 && !chain
                     .files
                     .iter()
                     .any(|(path, _)| *path == candidate.node.span.path)
         });
-        if chain.confirmed_write || (goal == EvidenceGoal::Diagnose && chain.relevance >= 100) {
-            candidates.clear();
-        }
+        candidates.truncate(2);
         candidates.insert(0, anchor);
     }
     let has_test_focus = candidates

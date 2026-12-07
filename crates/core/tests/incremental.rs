@@ -903,3 +903,65 @@ fn tiny_context_budget_returns_one_target_without_a_retry() {
     assert!(zero.budget_exhausted && zero.compact_target.is_none());
     assert!(format::render_context_acf(&zero).is_empty());
 }
+
+#[test]
+fn v035_barrel_files_do_not_block_chain_anchor_and_fallback_test_checks_anchor_assertions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut big_fn = String::from("pub fn build_pack_cache(stale_flag: bool) -> bool {\n");
+    big_fn.push_str("    if stale_flag {\n        return check_stale_hash();\n    }\n");
+    for i in 0..90 {
+        big_fn.push_str(&format!("    let _step_{i} = {i};\n"));
+    }
+    big_fn.push_str("    false\n}\npub fn check_stale_hash() -> bool { true }\n");
+
+    for (path, source) in [
+        ("src/booking/index.ts", "export { cancelOrderByToken, type TokenBooking } from './customer';\nexport { commitStatusChange } from './transitions';\n// customer booking cancellation by link token status transition database write\n"),
+        ("src/booking/customer.ts", "import { commitStatusChange } from './transitions';\nexport type TokenBooking = { id: string; status: string };\nexport async function cancelOrderByToken(token: string) {\n  return commitStatusChange(token);\n}\n"),
+        ("src/booking/transitions.ts", "import { prisma } from './db';\nexport async function commitStatusChange(token: string) {\n  return prisma.booking.updateMany({ where: { token }, data: { status: 'CANCELLED' } });\n}\n"),
+        ("src/booking/db.ts", "export const prisma = new PrismaClient();\n"),
+        ("prisma/schema.prisma", "model Booking {\n  id String @id\n  token String\n  status String\n}\n"),
+        ("src/api/cancel/route.ts", "import { cancelOrderByToken } from '../../booking';\nexport async function POST(token: string) {\n  return cancelOrderByToken(token);\n}\n"),
+        ("src/booking/cancel.int.test.ts", "import { cancelOrderByToken } from './customer';\nit('cancels booking by token and updates database status', async () => {\n  expect(await cancelOrderByToken('tok')).toBeTruthy();\n});\n"),
+        ("crates/query.rs", big_fn.as_str()),
+        ("tests/meta_test.rs", "#[test]\nfn context_verification_ranking_meta() {\n    // mentions stale cache session repeat words without calling anchor\n    assert_eq!(1, 1);\n}\n\n#[test]\nfn cache_freshness_detects_stale_after_edit() {\n    let stale = build_pack_cache(true);\n    assert!(stale);\n}\n"),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), source).unwrap();
+    }
+    refresh(root).unwrap();
+
+    // 1. Barrel index.ts & type alias must not prevent finding executable anchor + write chain + test
+    let cancel_q =
+        "customer booking cancellation by link token status transition database write existing test";
+    let cancel_pack =
+        build_context_pack(root, cancel_q, ContextLevel::L2, 1400, None, None, &[]).unwrap();
+    let cancel_acf = format::render_context_acf(&cancel_pack);
+    assert_eq!(
+        cancel_pack.items[0].node.name, "cancelOrderByToken",
+        "{cancel_acf}"
+    );
+    assert!(
+        cancel_acf.contains("POST")
+            && cancel_acf.contains("write")
+            && cancel_acf.contains("cancels booking by token"),
+        "{cancel_acf}"
+    );
+
+    // 2. Fallback test scoring selects the test that actually calls anchor & asserts stale,
+    //    and large (>80-line) anchor function gets an expanded (~48-line) primary read window.
+    let cache_q = "build_pack_cache stale cache freshness session repeat test";
+    let cache_pack =
+        build_context_pack(root, cache_q, ContextLevel::L2, 1400, None, None, &[]).unwrap();
+    let cache_acf = format::render_context_acf(&cache_pack);
+    assert!(
+        cache_acf.contains("cache_freshness_detects_stale_after_edit")
+            && !cache_acf.contains("context_verification_ranking_meta"),
+        "{cache_acf}"
+    );
+    let primary_span = &cache_pack.read_spans[0];
+    assert!(
+        primary_span.end_line - primary_span.start_line >= 40,
+        "Expected expanded window for >80-line anchor, got {primary_span:?}"
+    );
+}
