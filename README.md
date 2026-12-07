@@ -1,4 +1,4 @@
-# CodeAtlas v0.4.1 — AI Context Operating System
+# CodeAtlas v0.4.2 — AI Context Operating System
 
 CodeAtlas is a 100% local context, graph intelligence, memory, and multi-agent coordination layer for **Codex, Antigravity, and Claude Code**. The desktop app, CLI, and 7-tool stdio MCP server share one Rust engine, SQLite v2 index, real `o200k_base` BPE token budgeter, and bundled offline multilingual ONNX semantic model (`multilingual-e5-small` INT8) — zero API keys or cloud calls required.
 
@@ -54,6 +54,10 @@ Optionally, click **Add block** (`AGENTS.md` / `CLAUDE.md`) in the desktop sideb
 
 ## Core Capabilities
 
+- **Umbrella Multi-Repository MCP Auto-Discovery, Root `.gitignore` Hygiene & Long-Query Identifier Boost (`v0.4.2`):**
+  - Automatically discovers nested indexed child repositories up to 3 levels deep inside umbrella workspaces (e.g. `Workspace/Repo/*`), exposes all 7 MCP tools to Codex, accepts short repository names or relative paths in `project`, and avoids sticky cross-repo caching when `project` is omitted.
+  - Automatically ensures `.codeatlas/` is listed in the repository's `.gitignore` and `.git/info/exclude` (preserving `CRLF`/`LF` without duplicates) so `git status` stays clean and bundlers like Next.js 16 Turbopack never scan live `.codeatlas/index.db-shm` WAL files during `next build`.
+  - Prioritizes and resolves exact `camelCase` / `snake_case` code identifiers (across symbol names, signatures, fields, and function bodies) so 12–15 word multi-topic queries never drown out specific identifiers, plus adds post-`git merge` / `stale=1` refresh hints.
 - **Concurrent Multi-Repository Background Watching (`v0.4.1`):** Watches up to 50 repositories in parallel (`notify::RecommendedWatcher` per repository) with automatic catch-up checks on startup and a serialized `update_gate` queue that prevents CPU and ONNX contention during simultaneous updates or branch switches.
 - **Progressive Context (`L0`–`L4`), `[proof]` Evidence & AST-Aligned `[read]` (`v0.4.0`):**
   - `L2` packs include `[read]` windows (snapped to exact AST function boundaries for medium functions and adaptive windows for large ones), `[chain]` execution paths from entrypoints/routes down to DB reads/writes and relevant tests, `[proof]` single-line source evidence (guards, mutations, test assertions), and `[focus]` symbol boundaries (`hub:N` blast-radius badges and `<- impact` caller sites on edit queries).
