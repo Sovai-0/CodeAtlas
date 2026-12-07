@@ -1064,3 +1064,55 @@ fn v040_proofs_ast_aligned_reads_hubs_edit_impact_and_shortest_path() {
         "{path_acf}"
     );
 }
+
+#[test]
+fn root_gitignore_auto_add_and_long_keyword_query_identifier_boost() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".git/info")).unwrap();
+    fs::write(root.join(".git/info/exclude"), "# git exclude\n").unwrap();
+    fs::write(root.join(".gitignore"), "node_modules/\r\n.next/").unwrap();
+
+    // Distractor files full of generic "customer reviews outbound" terms
+    for idx in 1..=6 {
+        let p = root.join(format!("src/app/reviews/page_{idx}.ts"));
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            format!(
+                "export async function renderCustomerReviewsPage{idx}() {{\n  // customer reviews showcase outbound settings\n  return {idx};\n}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    // Target file where `acceptanceId` and `review_request` live inside body/params, not as function name
+    fs::create_dir_all(root.join("src/modules/reviews")).unwrap();
+    fs::write(
+        root.join("src/modules/reviews/session.ts"),
+        "export function helperPad() { return 0; }\n\nexport async function openReviewSession(input: { bookingId: string; acceptanceId: string }) {\n  const scenario = 'review_request';\n  return { scenario, acceptanceId: input.acceptanceId };\n}\n",
+    )
+    .unwrap();
+
+    refresh(root).unwrap();
+    // Re-run refresh to verify `.codeatlas/` is never duplicated
+    refresh(root).unwrap();
+
+    let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+    assert_eq!(
+        gitignore, "node_modules/\r\n.next/\r\n.codeatlas/\r\n",
+        "Expected CRLF-preserving single `.codeatlas/` entry, got: {gitignore:?}"
+    );
+    let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+    assert!(exclude.contains("/.codeatlas/"), "{exclude}");
+
+    // Exact 14-word keyword-soup query from real Codex session where `acceptanceId` sits at word #13
+    let soup_query = "customer reviews stage 06 review_request scenarios enqueue outbound Telegram WhatsApp inbound callback acceptanceId tests";
+    let pack =
+        build_context_pack(root, soup_query, ContextLevel::L2, 1600, None, None, &[]).unwrap();
+    let acf = format::render_context_acf(&pack);
+    assert!(
+        acf.contains("src/modules/reviews/session.ts") && acf.contains("openReviewSession"),
+        "Expected `openReviewSession` in `session.ts` to resist keyword soup dilution:\n{acf}"
+    );
+}

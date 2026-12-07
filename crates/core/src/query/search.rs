@@ -297,6 +297,59 @@ pub(crate) fn count_terms(text: &str, words: &[String]) -> usize {
         .count()
 }
 
+fn is_code_identifier_token(tok: &str) -> bool {
+    tok.len() >= 4
+        && (tok.contains('_')
+            || (tok.chars().skip(1).any(char::is_uppercase) && tok.chars().any(char::is_lowercase)))
+}
+
+fn is_low_signal_meta_word(word: &str) -> bool {
+    word.chars().all(|c| c.is_ascii_digit())
+        || matches!(
+            word,
+            "stage" | "step" | "phase" | "part" | "этап" | "шаг" | "часть"
+        )
+}
+
+fn prioritize_lexical_words(words: &[String], raw_query: &str) -> Vec<String> {
+    if words.len() <= 5 {
+        return words
+            .iter()
+            .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+            .chain(
+                words
+                    .iter()
+                    .filter(|w| w.chars().all(|c| c.is_ascii_digit())),
+            )
+            .cloned()
+            .collect();
+    }
+    let mut ident_parts = BTreeSet::new();
+    for raw in raw_query.split_whitespace() {
+        let clean = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if is_code_identifier_token(clean) {
+            for sub in searchable(clean).split(|c: char| !c.is_alphanumeric()) {
+                if sub.len() >= 3 {
+                    ident_parts.insert(sub.to_lowercase());
+                }
+            }
+        }
+    }
+    let mut high = Vec::new();
+    let mut normal = Vec::new();
+    let mut low = Vec::new();
+    for w in words {
+        if is_low_signal_meta_word(w) {
+            low.push(w.clone());
+        } else if ident_parts.contains(w.as_str()) {
+            high.push(w.clone());
+        } else {
+            normal.push(w.clone());
+        }
+    }
+    high.into_iter().chain(normal).chain(low).collect()
+}
+
 /// 5-Signal Reciprocal Rank Fusion (RRF) Hybrid Search:
 /// 1) Indexed Exact & Prefix Symbol Match (+ inline snake_case / camelCase identifier boost)
 /// 2) AST-Aware FTS5 BM25 Search
@@ -322,7 +375,7 @@ pub(crate) fn search_hybrid(
     if implementation_first && asks_for_tests {
         words.retain(|word| !is_test_term(word));
     }
-    let lexical_words = navigation_terms(&words);
+    let lexical_words = prioritize_lexical_words(&navigation_terms(&words), &normalized);
     let lower = normalized.to_lowercase();
     let rrf_k = 30.0f64;
 
@@ -395,20 +448,35 @@ pub(crate) fn search_hybrid(
             node_cache.insert(node.id.clone(), node);
         }
 
-        // Exact identifier tokens inside multi-word queries (e.g. `atlas_context`, `cancelOrderByToken`)
-        let raw_identifiers: Vec<String> = normalized
-            .split_whitespace()
-            .map(|tok| {
-                tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
-                    .to_string()
-            })
-            .filter(|tok| {
-                tok.len() >= 4
-                    && (tok.contains('_')
-                        || (tok.chars().any(char::is_uppercase)
-                            && tok.chars().any(char::is_lowercase)))
-            })
-            .collect();
+        // Exact identifier tokens inside multi-word queries (e.g. `atlas_context`, `cancelOrderByToken`, `acceptanceId`)
+        let mut raw_identifiers: Vec<String> = Vec::new();
+        let mut fallback_capitalized: Vec<String> = Vec::new();
+        for tok in normalized.split_whitespace() {
+            let clean = tok
+                .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+                .to_string();
+            if clean.len() < 4 {
+                continue;
+            }
+            if is_code_identifier_token(&clean) {
+                if !raw_identifiers
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&clean))
+                {
+                    raw_identifiers.push(clean);
+                }
+            } else if clean.chars().any(char::is_uppercase)
+                && clean.chars().any(char::is_lowercase)
+                && !fallback_capitalized
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&clean))
+            {
+                fallback_capitalized.push(clean);
+            }
+        }
+        let code_ident_count = raw_identifiers.len();
+        raw_identifiers.extend(fallback_capitalized);
+
         if !raw_identifiers.is_empty() {
             let mut ident_stmt = db.prepare_cached(
                 r"SELECT data FROM nodes
@@ -416,13 +484,25 @@ pub(crate) fn search_hybrid(
                     AND kind NOT IN ('file','module')
                   ORDER BY (kind = 'test') ASC, length(path), start_line LIMIT 6",
             )?;
-            for ident in raw_identifiers.iter().take(4) {
+            let mut ident_fts = db.prepare_cached(
+                "SELECT node_id, path, line, body, bm25(text_search, 0, 0, 0, 5.0, 3.0, 1.0)
+                 FROM text_search WHERE text_search MATCH ?1 ORDER BY 5 ASC LIMIT ?2",
+            )?;
+            let mut ident_span_lookup = db.prepare_cached(
+                "SELECT data FROM nodes
+                 WHERE path = ?1 AND (kind = 'file' OR (start_line <= ?2 AND end_line >= ?2))
+                 ORDER BY (kind = 'file') ASC, (end_line - start_line) ASC LIMIT 1",
+            )?;
+            for (ident_idx, ident) in raw_identifiers.iter().take(8).enumerate() {
+                let is_true_code_ident = ident_idx < code_ident_count;
                 let rows = ident_stmt.query_map(params![ident], row_json::<Node>)?;
+                let mut matched_symbol = false;
                 for (rank, row) in rows.enumerate() {
                     let node = row?;
                     if !path_in_scope(&node.span.path, scope_paths) {
                         continue;
                     }
+                    matched_symbol = true;
                     let t_mult = if !test_requested && is_test_node(&node) {
                         0.30
                     } else {
@@ -436,6 +516,64 @@ pub(crate) fn search_hybrid(
                         .or_insert(node.span.start_line);
                     node_cache.insert(node.id.clone(), node);
                 }
+
+                // Also resolve true camelCase / snake_case identifiers inside signatures, fields,
+                // and function bodies (e.g. `acceptanceId` parameter inside `session.ts`) so long
+                // multi-keyword queries never drown out exact code identifiers.
+                if is_true_code_ident && !symbol_only {
+                    let fts_phrase = format!("\"{}\"", ident.replace('"', "").replace('_', " "));
+                    let ident_lower = ident.to_ascii_lowercase();
+                    if let Ok(rows) = ident_fts.query_map(params![fts_phrase, 8usize], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, u32>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    }) {
+                        let weight = if matched_symbol { 1.35 } else { 2.25 };
+                        for (rank, hit) in rows.flatten().enumerate() {
+                            let (nid, path, base_line, body) = hit;
+                            if !path_in_scope(&path, scope_paths) {
+                                continue;
+                            }
+                            let offset = if nid.starts_with("file:") {
+                                body.lines()
+                                    .position(|l| l.to_ascii_lowercase().contains(&ident_lower))
+                                    .unwrap_or(0) as u32
+                            } else {
+                                0
+                            };
+                            let line = base_line + offset;
+                            let node_opt = if !nid.starts_with("file:") {
+                                if let Some(cached) = node_cache.get(&nid) {
+                                    Some(cached.clone())
+                                } else {
+                                    node_by_id(db, &nid)?
+                                }
+                            } else {
+                                ident_span_lookup
+                                    .query_row(params![path, line], row_json::<Node>)
+                                    .optional()?
+                            };
+                            let Some(node) = node_opt else {
+                                continue;
+                            };
+                            let t_mult = if !test_requested
+                                && (is_test_node(&node) || frameworks_like_test(&node.span.path))
+                            {
+                                0.35
+                            } else {
+                                1.0
+                            };
+                            *rrf_scores.entry(node.id.clone()).or_default() +=
+                                (weight * t_mult) / (rrf_k + rank as f64 + 1.0);
+                            sources.entry(node.id.clone()).or_default().insert("symbol");
+                            line_hints.entry(node.id.clone()).or_insert(line);
+                            node_cache.insert(node.id.clone(), node);
+                        }
+                    }
+                }
             }
         }
 
@@ -446,7 +584,7 @@ pub(crate) fn search_hybrid(
                 AND kind NOT IN ('file','module')
               ORDER BY (name = ?1 COLLATE NOCASE) DESC, (kind = 'test') ASC, length(name), path LIMIT 10",
         )?;
-        for word in lexical_words.iter().take(8) {
+        for word in lexical_words.iter().take(14) {
             if word.chars().count() < 3 {
                 continue;
             }
@@ -500,7 +638,7 @@ pub(crate) fn search_hybrid(
             .join(" AND ");
         let or_query = active_stems
             .iter()
-            .take(10)
+            .take(16)
             .map(|w| format!("\"{w}\"*"))
             .collect::<Vec<_>>()
             .join(" OR ");

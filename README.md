@@ -5,7 +5,7 @@ CodeAtlas is a 100% local context, graph intelligence, memory, and multi-agent c
 ## Quick Workflow (Desktop + Codex)
 
 1. Open `codeatlas-desktop.exe` and click **+ Add repositories…** (supports `Ctrl+Click` multi-folder selection).
-2. All added repositories (up to 50 simultaneously) are indexed locally into `<repo>/.codeatlas/index.db` and stay watched in real time via OS filesystem notifications (`notify`) while the app is open or minimized to the Windows system tray.
+2. All added repositories (up to 50 simultaneously) are indexed locally into `<repo>/.codeatlas/index.db` (automatically adding `.codeatlas/` to the repository's `.gitignore` and `.git/info/exclude` so Git trees stay clean and bundlers like Next.js Turbopack never scan live SQLite WAL files) and stay watched in real time via OS filesystem notifications (`notify`) while the app is open or minimized to the Windows system tray.
 3. Open a Codex chat directly inside any indexed repository folder (or inside an umbrella workspace folder containing multiple indexed child repositories) — the global `codeatlas serve` entry automatically detects `.codeatlas/index.db`, exposes the 7 MCP tools, and guides the agent to start with `atlas_context` and read the cited `[read]` windows.
 
 ## Run & Build

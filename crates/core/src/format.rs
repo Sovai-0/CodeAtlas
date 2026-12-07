@@ -306,14 +306,20 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         if pack.small_repo_complete {
             out.push_str("[complete] Small repo map complete; read target file lines directly.\n");
         } else if pack.level == "L2" {
-            let next = match pack.missing_evidence.as_deref() {
-                Some("target") => "[next] Weak target evidence. Use atlas_search for the specific missing target.\n",
-                Some("write") => "[next] Write unconfirmed. Read [read]; for a missing link use atlas_inspect (flow, small limit).\n",
-                Some("relation") => "[next] Relation unconfirmed. Read [read]; use atlas_inspect for the specific missing link.\n",
-                _ if !pack.read_spans.is_empty() => "[next] Read [read] and short ranges around any required (at ...) sites. Answer when those lines cover the task.\n",
-                _ => "",
+            let stale_note = if pack.stale {
+                " (index stale: call atlas_refresh if newly merged/edited files are missing)"
+            } else {
+                ""
             };
-            out.push_str(next);
+            let next = match pack.missing_evidence.as_deref() {
+                Some("target") => format!("[next] Weak target evidence. Use atlas_search for the specific missing target.{stale_note}\n"),
+                Some("write") => format!("[next] Write unconfirmed. Read [read]; for a missing link use atlas_inspect (flow, small limit).{stale_note}\n"),
+                Some("relation") => format!("[next] Relation unconfirmed. Read [read]; use atlas_inspect for the specific missing link.{stale_note}\n"),
+                _ if !pack.read_spans.is_empty() => format!("[next] Read [read] and short ranges around any required (at ...) sites. Answer when those lines cover the task.{stale_note}\n"),
+                _ if pack.stale => format!("[next] Index stale after recent file/branch changes: call atlas_refresh if newly merged files are missing.\n"),
+                _ => String::new(),
+            };
+            out.push_str(&next);
         }
     }
     out

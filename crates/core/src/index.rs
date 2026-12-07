@@ -542,6 +542,8 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
         txn.commit()?;
         if !exports::is_published(&root, previous.revision) {
             exports::publish(&root, &db, &previous)?;
+        } else {
+            let _ = exports::ensure_root_gitignore(&root);
         }
         let unchanged = Change {
             added: 0,

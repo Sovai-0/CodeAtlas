@@ -544,7 +544,7 @@ impl Atlas {
     fn instructions(&self) -> String {
         match self.explicit.as_deref().or(self.startup.as_deref()) {
             Some(root) if atlas_core::has_index(root) => format!(
-                "Indexed workspace: {}. Start with `atlas_context` using a short query. Read the required `[read]` windows and short ranges around any remaining cited call sites, then answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. Omit `project` in this workspace.",
+                "Indexed workspace: {}. Start with `atlas_context` using a short 3-6 term query (avoid 10+ keyword dumps). Read the required `[read]` windows and short ranges around any remaining cited call sites, then answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. After `git merge` or branch switches adding new modules, re-query `atlas_context` (call `atlas_refresh` if `stale=1`). Omit `project` in this workspace.",
                 root.display()
             ),
             Some(_) => "CodeAtlas: this workspace is not indexed. Do not call CodeAtlas tools here.".into(),
@@ -559,7 +559,7 @@ impl Atlas {
                     let example = atlas_core::project_name(&discovered[0]);
                     let repos = format_repo_choices(self.cwd.as_deref(), &discovered);
                     return format!(
-                        "Multi-repository workspace ({parent}) with {} indexed child {}: {repos}. Pass `project` (repository name like \"{example}\", relative path, or full path) on every CodeAtlas tool call. Start with `atlas_context` using a short query and `project`, then read the required `[read]` windows and short ranges around any remaining cited call sites under that repository's folder, and answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target.",
+                        "Multi-repository workspace ({parent}) with {} indexed child {}: {repos}. Pass `project` (repository name like \"{example}\", relative path, or full path) on every CodeAtlas tool call. Start with `atlas_context` using a short 3-6 term query (avoid 10+ keyword dumps) and `project`, then read the required `[read]` windows and short ranges around any remaining cited call sites under that repository's folder, and answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. After `git merge` or branch switches adding new modules, re-query `atlas_context` (call `atlas_refresh` if `stale=1`).",
                         discovered.len(),
                         if discovered.len() == 1 { "repository" } else { "repositories" },
                     );
