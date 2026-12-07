@@ -6,7 +6,7 @@ CodeAtlas is a 100% local context, graph intelligence, memory, and multi-agent c
 
 1. Open `codeatlas-desktop.exe` and click **+ Add repositories…** (supports `Ctrl+Click` multi-folder selection).
 2. All added repositories (up to 50 simultaneously) are indexed locally into `<repo>/.codeatlas/index.db` and stay watched in real time via OS filesystem notifications (`notify`) while the app is open or minimized to the Windows system tray.
-3. Open a Codex chat directly inside any indexed repository folder — the global `codeatlas serve` entry automatically detects `.codeatlas/index.db`, exposes the 7 MCP tools, and guides the agent to start with `atlas_context` and read the cited `[read]` windows.
+3. Open a Codex chat directly inside any indexed repository folder (or inside an umbrella workspace folder containing multiple indexed child repositories) — the global `codeatlas serve` entry automatically detects `.codeatlas/index.db`, exposes the 7 MCP tools, and guides the agent to start with `atlas_context` and read the cited `[read]` windows.
 
 ## Run & Build
 
@@ -35,7 +35,7 @@ codeatlas --project /path/to/repo --format acf delta --session codex-1
 command = 'C:\Users\<you>\AppData\Local\CodeAtlas\codeatlas.exe'
 args = ['serve']
 ```
-Without `--project`, the server checks its working directory and parent directories up to the nearest Git root for `.codeatlas/index.db`. When an index is present, it identifies the workspace in its MCP initialization instructions; in unindexed folders it returns an empty tool list and never creates `.codeatlas/` behind your back. Start a new chat after indexing a folder for the first time.
+Without `--project`, the server checks its working directory and parent directories up to the nearest Git root for `.codeatlas/index.db`; if none is found directly, it also auto-discovers indexed child repositories up to 3 directory levels below `<cwd>` (for umbrella workspaces such as `Workspace/Repo/*`, accepting short repository names or relative paths in `project` without sticky cross-repo caching). In completely unindexed folders it returns an empty tool list and never creates `.codeatlas/` behind your back. Start a new chat (or restart Codex) after indexing a folder for the first time.
 
 ### Antigravity / Claude Code (`mcp_config.json`)
 ```json
@@ -58,7 +58,7 @@ Optionally, click **Add block** (`AGENTS.md` / `CLAUDE.md`) in the desktop sideb
 - **Progressive Context (`L0`–`L4`), `[proof]` Evidence & AST-Aligned `[read]` (`v0.4.0`):**
   - `L2` packs include `[read]` windows (snapped to exact AST function boundaries for medium functions and adaptive windows for large ones), `[chain]` execution paths from entrypoints/routes down to DB reads/writes and relevant tests, `[proof]` single-line source evidence (guards, mutations, test assertions), and `[focus]` symbol boundaries (`hub:N` blast-radius badges and `<- impact` caller sites on edit queries).
   - `L0` provides an architectural map of `[subsystems]` dependencies and high-centrality `[hubs]` (God Nodes).
-- **Weighted Shortest-Path Graph Bridging (`A ↔ B`):** Bi-directional / weighted Dijkstra pathfinding automatically bridges two symbols inside `atlas_context` and via optional `to` (`mode = "path"`) in `atlas_inspect` while keeping the MCP surface strictly at **7 tools** (`atlas_context`, `atlas_search`, `atlas_inspect`, `atlas_remember`, `atlas_delta`, `atlas_handoff`, `atlas_overview`).
+- **Weighted Shortest-Path Graph Bridging (`A ↔ B`):** Bi-directional / weighted Dijkstra pathfinding automatically bridges two symbols inside `atlas_context` and via optional `to` (`mode = "path"`) in `atlas_inspect` while keeping the MCP surface strictly at **7 tools** (`atlas_context`, `atlas_inspect`, `atlas_search`, `atlas_delta`, `atlas_memory`, `atlas_handoff`, `atlas_refresh`).
 - **Static Resolver v2 (`ANALYZER_VERSION = 2`):** Resolves Rust multi-crate Cargo workspaces (`::` cross-crate calls, `use` trees, `pub use` / `pub mod` re-exports), custom `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` & `baseUrl` (JSONC), frontend HTTP wrappers & template URLs (`apiPost('/api/...')`, `` `/api/items/${id}` `` → `route.ts`), Prisma mutations, and typed receiver method calls (`svc: BookingService` → `BookingService.method`).
 - **5-Signal Hybrid + Offline Multilingual Semantic Search:** Combines exact/identifier symbol matching, AST-aware FTS5 BM25, local INT8 `multilingual-e5-small` embeddings (supporting cross-lingual Russian/English symptom queries), 1-hop graph propagation, and memory anchors via Reciprocal Rank Fusion (RRF).
 - **Persistent Project Memory & Agent Handoff (`.codeatlas/memory/`):** Stores Git-friendly `decisions.jsonl`, `solved_bugs.jsonl`, `known_issues.jsonl`, and `conventions.json` with symbol anchor staleness checks, session watermarks (`atlas_delta`), and scoped multi-agent handoffs (`T-XXX`).

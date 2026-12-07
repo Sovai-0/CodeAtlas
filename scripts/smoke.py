@@ -340,6 +340,41 @@ def verify_auto_workspace(binary, root):
     assert "repeat=1" not in body(new_process) and "[seen]" not in body(new_process), new_process
     assert "repeat=1" in body(explicit_repeat), explicit_repeat
 
+    with tempfile.TemporaryDirectory(prefix="codeatlas-umbrella-") as directory:
+        umbrella = Path(directory)
+        (umbrella / ".git").mkdir()
+        alpha = umbrella / "Repo" / "alpha-service"
+        beta = umbrella / "Repo" / "beta-service"
+        alpha.mkdir(parents=True)
+        beta.mkdir(parents=True)
+        (alpha / "alpha.py").write_text("def alpha_entry():\n    return 'alpha'\n", encoding="utf-8")
+        (beta / "beta.py").write_text("def beta_entry():\n    return 'beta'\n", encoding="utf-8")
+        cli_json(binary, alpha, "index")
+        cli_json(binary, beta, "index")
+
+        instructions, (missing_project, hit_alpha, missing_after_alpha, hit_beta) = session(
+            umbrella,
+            [
+                ("atlas_search", {"query": "alpha_entry"}),
+                ("atlas_search", {"query": "alpha_entry", "project": "alpha-service"}),
+                ("atlas_search", {"query": "beta_entry"}),
+                ("atlas_search", {"query": "beta_entry", "project": "Repo/beta-service"}),
+            ],
+            client_name="codex-mcp-client",
+            expected_tools=TOOLS,
+        )
+        assert (
+            "alpha-service (Repo/alpha-service)" in instructions
+            and "beta-service (Repo/beta-service)" in instructions
+        ), instructions
+        assert "error" in missing_project and "pass `project`" in missing_project["error"]["message"], missing_project
+        assert "alpha.py" in body(hit_alpha), hit_alpha
+        assert (
+            "error" in missing_after_alpha
+            and "pass `project`" in missing_after_alpha["error"]["message"]
+        ), "multi-repo workspace must not sticky-cache the previous repository when `project` is omitted"
+        assert "beta.py" in body(hit_beta), hit_beta
+
 
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)

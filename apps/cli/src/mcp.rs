@@ -16,7 +16,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -29,7 +29,7 @@ use std::{
 struct ContextArgs {
     /// Task description, bug symptom (any language), symbol, or path.
     query: String,
-    /// Absolute workspace root. Pass it on the first call when the server has no workspace.
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     /// Detail level: L0 (map), L1 (targets), L2 (targets+graph, default), L3 (+code slices), L4 (full).
     level: Option<String>,
@@ -51,7 +51,7 @@ struct InspectArgs {
     target: String,
     /// Optional destination symbol/file to compute the shortest structural path (`target` -> `to`).
     to: Option<String>,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     /// Mode: "impact" (default), "flow", "path" (requires `to`), "symbol", "callers", "callees", "deps", "tests", or "module".
     mode: Option<String>,
@@ -64,7 +64,7 @@ struct InspectArgs {
 struct SearchArgs {
     /// Symbol name, natural-language query, or code phrase.
     query: String,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     /// Search mode: "all" (hybrid RRF, default), "symbol", or "semantic".
     mode: Option<String>,
@@ -78,7 +78,7 @@ struct DeltaArgs {
     since_rev: Option<u64>,
     /// Session ID to check last delivered revision watermark.
     session_id: Option<String>,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     format: Option<String>,
 }
@@ -87,7 +87,7 @@ struct DeltaArgs {
 struct MemoryArgs {
     /// Action: "search", "record", "list", or "archive".
     action: String,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     /// Memory kind (for record): "decision", "solved_bug", "known_issue", or "convention".
     kind: Option<String>,
@@ -107,7 +107,7 @@ struct MemoryArgs {
 struct HandoffArgs {
     /// Action: "create", "get", "claim", "complete", or "list".
     action: String,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     task_id: Option<String>,
     title: Option<String>,
@@ -126,17 +126,19 @@ struct HandoffArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RefreshArgs {
     rebuild: Option<bool>,
-    /// Absolute workspace root (only needed if the server has no workspace yet).
+    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     format: Option<String>,
 }
 
 /// MCP server state. The workspace is resolved lazily so one global config entry
-/// (`codeatlas serve` without `--project`) serves every project:
+/// (`codeatlas serve` without `--project`) serves both single repositories and
+/// multi-repository umbrella workspaces:
 /// `project` tool argument > previously selected workspace > explicit `--project`
-/// or index found from the working directory > client MCP roots.
+/// or index found from the working directory > indexed child repositories > client MCP roots.
 #[derive(Clone)]
 struct Atlas {
+    cwd: Option<PathBuf>,
     explicit: Option<PathBuf>,
     startup: Option<PathBuf>,
     cached: Arc<Mutex<Option<PathBuf>>>,
@@ -144,25 +146,42 @@ struct Atlas {
 }
 
 pub async fn serve(explicit: Option<PathBuf>) -> Result<()> {
-    let cwd = std::env::current_dir().ok();
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|dir| atlas_core::project_root(&dir).ok().or(Some(dir)));
     let startup = if explicit.is_some() {
         None
     } else {
         cwd.as_deref().and_then(find_index_root)
     };
+    let initial_children = if explicit.is_none() && startup.is_none() {
+        cwd.as_deref()
+            .map(discover_child_indexes)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let project_label = explicit
+        .as_deref()
+        .or(startup.as_deref())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| {
+            if initial_children.is_empty() {
+                "<auto: none indexed>".into()
+            } else {
+                format!("<auto: {} child indexes>", initial_children.len())
+            }
+        });
     eprintln!(
         "codeatlas serve {}: cwd={} project={}",
         env!("CARGO_PKG_VERSION"),
         cwd.as_deref()
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
-        explicit
-            .as_deref()
-            .or(startup.as_deref())
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "<auto: none indexed>".into()),
+        project_label,
     );
     Atlas {
+        cwd,
         explicit,
         startup,
         cached: Arc::new(Mutex::new(None)),
@@ -188,6 +207,143 @@ fn find_index_root(start: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+const MAX_DISCOVERY_DEPTH: usize = 3;
+const MAX_DISCOVERY_VISITED: usize = 256;
+const MAX_DISCOVERED_REPOS: usize = 32;
+
+fn is_home_or_drive_root(dir: &Path) -> bool {
+    if dir.parent().is_none() {
+        return true;
+    }
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(val) = std::env::var_os(var) {
+            if let Ok(home) = atlas_core::project_root(Path::new(&val)) {
+                if home == dir {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn skip_discovery_dir(name: &str) -> bool {
+    if name.starts_with('.') || name.starts_with('$') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "node_modules"
+            | "target"
+            | "dist"
+            | "build"
+            | "out"
+            | "vendor"
+            | "venv"
+            | "env"
+            | "__pycache__"
+            | "bin"
+            | "obj"
+            | "coverage"
+            | "tmp"
+            | "temp"
+            | "appdata"
+            | "onedrive"
+            | "windows"
+            | "program files"
+            | "program files (x86)"
+            | "programdata"
+            | "system volume information"
+    )
+}
+
+/// Breadth-first scan up to `MAX_DISCOVERY_DEPTH` levels below `base` to auto-detect
+/// indexed child repositories inside an umbrella workspace (e.g. `workspace/repos/*`).
+fn discover_child_indexes(base: &Path) -> Vec<PathBuf> {
+    let Ok(base) = atlas_core::project_root(base) else {
+        return Vec::new();
+    };
+    if is_home_or_drive_root(&base) || atlas_core::has_index(&base) {
+        return Vec::new();
+    }
+
+    let mut queue = VecDeque::new();
+    queue.push_back((base, 0usize));
+    let mut visited = 0usize;
+    let mut found = Vec::new();
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if depth >= MAX_DISCOVERY_DEPTH
+            || visited >= MAX_DISCOVERY_VISITED
+            || found.len() >= MAX_DISCOVERED_REPOS
+        {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
+            })
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                (!skip_discovery_dir(&name_str)).then(|| entry.path())
+            })
+            .collect();
+        children.sort();
+
+        for child in children {
+            visited += 1;
+            if atlas_core::has_index(&child) {
+                let clean = atlas_core::project_root(&child).unwrap_or(child);
+                found.push(clean);
+                if found.len() >= MAX_DISCOVERED_REPOS {
+                    break;
+                }
+            } else if depth + 1 < MAX_DISCOVERY_DEPTH && visited < MAX_DISCOVERY_VISITED {
+                queue.push_back((child, depth + 1));
+            }
+            if visited >= MAX_DISCOVERY_VISITED {
+                break;
+            }
+        }
+    }
+
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn relative_repo_label(base: Option<&Path>, repo: &Path) -> Option<String> {
+    let rel = repo.strip_prefix(base?).ok()?;
+    let norm = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    (!norm.is_empty()).then_some(norm)
+}
+
+fn format_repo_choices(base: Option<&Path>, repos: &[PathBuf]) -> String {
+    repos
+        .iter()
+        .map(|repo| {
+            let name = atlas_core::project_name(repo);
+            match relative_repo_label(base, repo) {
+                Some(rel) if rel != name => format!("{name} ({rel})"),
+                Some(rel) => rel,
+                None => format!("{name} ({})", repo.display()),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
@@ -224,17 +380,109 @@ impl Atlas {
             .or_else(|| self.startup.clone())
     }
 
+    fn discovered_roots(&self) -> Vec<PathBuf> {
+        if self.explicit.is_some() || self.startup.is_some() {
+            return Vec::new();
+        }
+        self.cwd
+            .as_deref()
+            .map(discover_child_indexes)
+            .unwrap_or_default()
+    }
+
+    fn has_any_indexed_workspace(&self) -> bool {
+        self.selected_root()
+            .is_some_and(|root| atlas_core::has_index(&root))
+            || !self.discovered_roots().is_empty()
+    }
+
+    fn resolve_project_arg(
+        &self,
+        arg: &str,
+        discovered: &[PathBuf],
+    ) -> std::result::Result<PathBuf, ErrorData> {
+        let arg_path = Path::new(arg);
+        if arg_path.is_absolute() {
+            if let Some(found) = find_index_root(arg_path) {
+                return Ok(found);
+            }
+        } else if let Some(cwd) = self.cwd.as_deref() {
+            let joined = cwd.join(arg_path);
+            if joined.exists() {
+                if let Some(found) = find_index_root(&joined) {
+                    return Ok(found);
+                }
+            }
+        }
+
+        if !discovered.is_empty() {
+            let needle = arg.replace('\\', "/");
+            let needle = needle.trim_matches('/').trim_start_matches("./");
+            let exact: Vec<PathBuf> = discovered
+                .iter()
+                .filter(|repo| {
+                    atlas_core::project_name(repo) == needle
+                        || relative_repo_label(self.cwd.as_deref(), repo)
+                            .is_some_and(|rel| rel == needle)
+                })
+                .cloned()
+                .collect();
+            let matches = if !exact.is_empty() {
+                exact
+            } else {
+                let lower = needle.to_ascii_lowercase();
+                discovered
+                    .iter()
+                    .filter(|repo| {
+                        atlas_core::project_name(repo).to_ascii_lowercase() == lower
+                            || relative_repo_label(self.cwd.as_deref(), repo)
+                                .is_some_and(|rel| rel.to_ascii_lowercase() == lower)
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if matches.len() == 1 {
+                return Ok(matches[0].clone());
+            }
+            if matches.len() > 1 {
+                return Err(ErrorData::invalid_params(
+                    format!(
+                        "CodeAtlas: ambiguous `project` '{arg}'. Pass a more specific path: {}",
+                        format_repo_choices(self.cwd.as_deref(), &matches)
+                    ),
+                    None,
+                ));
+            }
+        }
+
+        if let Some(found) = find_index_root(arg_path) {
+            return Ok(found);
+        }
+
+        if !discovered.is_empty() {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "CodeAtlas: '{arg}' is not an indexed workspace. Available indexed repositories: {}",
+                    format_repo_choices(self.cwd.as_deref(), discovered)
+                ),
+                None,
+            ));
+        }
+        Err(ErrorData::invalid_params(NOT_INDEXED, None))
+    }
+
     #[allow(deprecated)] // MCP roots (SEP-2577 deprecated) remain a useful fallback for older clients.
     async fn root(
         &self,
         project: Option<&str>,
         context: &RequestContext<RoleServer>,
     ) -> std::result::Result<PathBuf, ErrorData> {
+        let discovered = self.discovered_roots();
         if let Some(arg) = project.map(str::trim).filter(|p| !p.is_empty()) {
-            let Some(found) = find_index_root(Path::new(arg)) else {
-                return Err(ErrorData::invalid_params(NOT_INDEXED, None));
-            };
-            *self.cached.lock().unwrap() = Some(found.clone());
+            let found = self.resolve_project_arg(arg, &discovered)?;
+            if discovered.is_empty() && self.explicit.is_none() && self.startup.is_none() {
+                *self.cached.lock().unwrap() = Some(found.clone());
+            }
             return Ok(found);
         }
         if let Some(root) = self.selected_root() {
@@ -246,6 +494,15 @@ impl Atlas {
             self.context_sessions.lock().unwrap().remove(&root);
             return Err(ErrorData::invalid_params(NOT_INDEXED, None));
         }
+        if !discovered.is_empty() {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "CodeAtlas: pass `project` to select which indexed repository to query. Available in this workspace: {}",
+                    format_repo_choices(self.cwd.as_deref(), &discovered)
+                ),
+                None,
+            ));
+        }
         let supports_roots = context
             .client_capabilities()
             .is_some_and(|capabilities| capabilities.roots.is_some());
@@ -253,14 +510,31 @@ impl Atlas {
             if let Ok(Ok(listed)) =
                 tokio::time::timeout(Duration::from_secs(3), context.peer.list_roots()).await
             {
-                if let Some(found) = listed
+                let mut root_indexes: Vec<PathBuf> = listed
                     .roots
                     .iter()
                     .filter_map(|root| file_uri_to_path(&root.uri))
-                    .find_map(|path| find_index_root(&path))
-                {
+                    .flat_map(|path| {
+                        find_index_root(&path)
+                            .map(|p| vec![p])
+                            .unwrap_or_else(|| discover_child_indexes(&path))
+                    })
+                    .collect();
+                root_indexes.sort();
+                root_indexes.dedup();
+                if root_indexes.len() == 1 {
+                    let found = root_indexes.remove(0);
                     *self.cached.lock().unwrap() = Some(found.clone());
                     return Ok(found);
+                }
+                if root_indexes.len() > 1 {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "CodeAtlas: pass `project` to select which indexed repository to query. Available in this workspace: {}",
+                            format_repo_choices(self.cwd.as_deref(), &root_indexes)
+                        ),
+                        None,
+                    ));
                 }
             }
         }
@@ -274,7 +548,24 @@ impl Atlas {
                 root.display()
             ),
             Some(_) => "CodeAtlas: this workspace is not indexed. Do not call CodeAtlas tools here.".into(),
-            None => "CodeAtlas: no index found in the server's working directory. Do not call CodeAtlas tools unless they are available and your workspace's AGENTS.md or CLAUDE.md declares CodeAtlas. In that case, pass the absolute workspace root as `project` on the first call.".into(),
+            None => {
+                let discovered = self.discovered_roots();
+                if !discovered.is_empty() {
+                    let parent = self
+                        .cwd
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "<cwd>".into());
+                    let example = atlas_core::project_name(&discovered[0]);
+                    let repos = format_repo_choices(self.cwd.as_deref(), &discovered);
+                    return format!(
+                        "Multi-repository workspace ({parent}) with {} indexed child {}: {repos}. Pass `project` (repository name like \"{example}\", relative path, or full path) on every CodeAtlas tool call. Start with `atlas_context` using a short query and `project`, then read the required `[read]` windows and short ranges around any remaining cited call sites under that repository's folder, and answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target.",
+                        discovered.len(),
+                        if discovered.len() == 1 { "repository" } else { "repositories" },
+                    );
+                }
+                "CodeAtlas: no index found in the server's working directory. Do not call CodeAtlas tools unless they are available and your workspace's AGENTS.md or CLAUDE.md declares CodeAtlas. In that case, pass the absolute workspace root as `project` on the first call.".into()
+            }
         }
     }
 }
@@ -752,11 +1043,7 @@ impl ServerHandler for Atlas {
             && context
                 .client_capabilities()
                 .is_none_or(|capabilities| capabilities.roots.is_none());
-        let tools = if codex_without_roots
-            && !self
-                .selected_root()
-                .is_some_and(|root| atlas_core::has_index(&root))
-        {
+        let tools = if codex_without_roots && !self.has_any_indexed_workspace() {
             Vec::new()
         } else {
             Self::tool_router().list_all()
@@ -770,5 +1057,121 @@ impl ServerHandler for Atlas {
             result.cache_scope = Some(CacheScope::Public);
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "codeatlas-mcp-{tag}-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(atlas_core::project_root(&path).unwrap_or(path))
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mark_indexed(dir: &Path) {
+        let index_dir = dir.join(".codeatlas");
+        fs::create_dir_all(&index_dir).unwrap();
+        fs::write(index_dir.join("index.db"), b"sqlite").unwrap();
+    }
+
+    #[test]
+    fn discovers_nested_child_repositories_and_resolves_short_names() {
+        let umbrella = TempDir::new("umbrella");
+        fs::create_dir_all(umbrella.0.join(".git")).unwrap();
+        fs::create_dir_all(umbrella.0.join("docs/billing-service")).unwrap();
+        fs::create_dir_all(umbrella.0.join("node_modules/ignored-pkg")).unwrap();
+        mark_indexed(&umbrella.0.join("node_modules/ignored-pkg"));
+
+        let repo_a = umbrella.0.join("repos/auth-service");
+        let repo_b = umbrella.0.join("repos/billing-service");
+        let unindexed = umbrella.0.join("Repo/unindexed-service");
+        fs::create_dir_all(&repo_a).unwrap();
+        fs::create_dir_all(&repo_b).unwrap();
+        fs::create_dir_all(&unindexed).unwrap();
+        mark_indexed(&repo_a);
+        mark_indexed(&repo_b);
+
+        assert!(find_index_root(&umbrella.0).is_none());
+        let discovered = discover_child_indexes(&umbrella.0);
+        let expected_a = atlas_core::project_root(&repo_a).unwrap();
+        let expected_b = atlas_core::project_root(&repo_b).unwrap();
+        assert_eq!(discovered, vec![expected_a.clone(), expected_b.clone()]);
+
+        let atlas = Atlas {
+            cwd: Some(umbrella.0.clone()),
+            explicit: None,
+            startup: None,
+            cached: Arc::new(Mutex::new(None)),
+            context_sessions: Arc::default(),
+        };
+        assert!(atlas.has_any_indexed_workspace());
+        let instructions = atlas.instructions();
+        assert!(instructions.contains("auth-service (repos/auth-service)"));
+        assert!(instructions.contains("saas-booking-monolith (repos/billing-service)"));
+
+        assert_eq!(
+            atlas
+                .resolve_project_arg("saas-booking-monolith", &discovered)
+                .unwrap(),
+            expected_b
+        );
+        assert_eq!(
+            atlas
+                .resolve_project_arg("repos/auth-service", &discovered)
+                .unwrap(),
+            expected_a
+        );
+        assert!(atlas
+            .resolve_project_arg("unindexed-service", &discovered)
+            .is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_short_name_when_two_subtrees_share_folder_name() {
+        let umbrella = TempDir::new("ambiguous");
+        let a = umbrella.0.join("team-a/api");
+        let b = umbrella.0.join("team-b/api");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        mark_indexed(&a);
+        mark_indexed(&b);
+
+        let discovered = discover_child_indexes(&umbrella.0);
+        let atlas = Atlas {
+            cwd: Some(umbrella.0.clone()),
+            explicit: None,
+            startup: None,
+            cached: Arc::new(Mutex::new(None)),
+            context_sessions: Arc::default(),
+        };
+        let err = atlas.resolve_project_arg("api", &discovered).unwrap_err();
+        assert!(err.message.contains("ambiguous"));
+        assert_eq!(
+            atlas
+                .resolve_project_arg("team-b/api", &discovered)
+                .unwrap(),
+            atlas_core::project_root(&b).unwrap()
+        );
     }
 }
