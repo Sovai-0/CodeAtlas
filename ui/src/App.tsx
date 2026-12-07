@@ -35,25 +35,94 @@ export default function App() {
     localStorage.setItem("theme", theme);
   }, [theme]);
 
-  useEffect(() => { api.recentProjects().then(setRecent).catch(fail); }, []);
+  const refreshRecents = useCallback(() => {
+    api.recentProjects().then(setRecent).catch(fail);
+  }, [fail]);
+
+  useEffect(() => { refreshRecents(); }, [refreshRecents]);
+
+  const anyRepoBusy = useMemo(
+    () => recent.some((r) => r.phase === "scanning" || r.phase === "indexing"),
+    [recent],
+  );
+  const watchingCount = useMemo(
+    () => recent.filter((r) => r.auto_update && (r.indexed || r.phase === "scanning" || r.phase === "indexing" || r.phase === "ready")).length,
+    [recent],
+  );
+
+  // Keep multi-repository watch statuses live on the dashboard and sidebar counter.
+  useEffect(() => {
+    let active = true;
+    const pollRecents = async () => {
+      try {
+        const list = await api.recentProjects();
+        if (active) setRecent(list);
+      } catch (e) { if (active) fail(e); }
+    };
+    const intervalMs = !root ? (anyRepoBusy ? 500 : 1800) : 3000;
+    const t = setInterval(pollRecents, intervalMs);
+    return () => { active = false; clearInterval(t); };
+  }, [root, anyRepoBusy, fail]);
 
   const open = async (r?: string | null) => {
     try {
-      const path = r ?? (await api.pickRoot());
-      if (!path) return;
-      selection.current += 1;
-      setError(null); setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
-      setRoot(await api.openProject(path));
-      setStatus(await api.status());
-      api.recentProjects().then(setRecent).catch(fail);
+      if (r) {
+        selection.current += 1;
+        setError(null); setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
+        setRoot(await api.openProject(r));
+        setStatus(await api.status());
+        refreshRecents();
+        return;
+      }
+      const paths = await api.pickRoots();
+      if (paths.length === 0) return;
+      setError(null);
+      if (paths.length === 1) {
+        selection.current += 1;
+        setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
+        setRoot(await api.openProject(paths[0]));
+        setStatus(await api.status());
+      } else {
+        await api.watchProjects(paths);
+      }
+      refreshRecents();
     } catch (e) { fail(e); }
   };
+
+  const addWatchedRepos = async (explicitPaths?: string[]) => {
+    try {
+      const paths = explicitPaths ?? (await api.pickRoots());
+      if (paths.length === 0) return;
+      setError(null);
+      await api.watchProjects(paths);
+      refreshRecents();
+    } catch (e) { fail(e); }
+  };
+
+  const toggleRepoWatch = async (targetRoot: string, enabled: boolean) => {
+    try {
+      await api.setAutoUpdate(enabled, targetRoot);
+      refreshRecents();
+      if (root && root.toLowerCase() === targetRoot.toLowerCase()) {
+        setStatus(await api.status());
+      }
+    } catch (e) { fail(e); }
+  };
+
+  const triggerRepoIndex = async (targetRoot: string) => {
+    try {
+      await api.startIndex(targetRoot);
+      refreshRecents();
+    } catch (e) { fail(e); }
+  };
+
   const close = async () => {
     try {
       await api.closeProject();
       selection.current += 1;
       setRemovingRoot(null);
       setRoot(null); setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+      refreshRecents();
     }
     catch (e) { fail(e); }
   };
@@ -119,44 +188,70 @@ export default function App() {
   return (
     <div className="app">
       <aside className="side">
-        <div className="brand"><span className="logo" aria-hidden="true" />CodeAtlas</div>
+        <div className="brand">
+          <span className="logo" aria-hidden="true" />CodeAtlas
+          {recent.length > 0 && (
+            <span className="watch-pill" title="Repositories actively watched in background">
+              {watchingCount}/{recent.length} watching
+            </span>
+          )}
+        </div>
         {!root ? (
           <section>
-            <button className="primary wide" onClick={() => open()}>Open project…</button>
+            <button className="primary wide" onClick={() => void addWatchedRepos()}>+ Add repositories…</button>
             <form className="project-path" onSubmit={(event) => {
               event.preventDefault();
-              if (typedPath.trim()) void open(typedPath.trim());
+              if (typedPath.trim()) {
+                const p = typedPath.trim();
+                setTypedPath("");
+                void addWatchedRepos([p]);
+              }
             }}>
-              <input aria-label="Project folder path" placeholder="Or paste a folder path" value={typedPath}
+              <input aria-label="Project folder path" placeholder="Or paste a repo path to watch" value={typedPath}
                 onChange={(event) => setTypedPath(event.target.value)} />
-              <button type="submit" disabled={!typedPath.trim()} aria-label="Open path">→</button>
+              <button type="submit" disabled={!typedPath.trim()} aria-label="Add path">+</button>
             </form>
-            <h4>Recent</h4>
-            {recent.length === 0 && <p className="muted">No recent projects.</p>}
-            {recent.map((r) => (
-              <div key={r.root}>
-                <div className="recent-row">
-                  <button className="recent" onClick={() => open(r.root)} title={r.root}>
-                    <b>{r.name}</b><span>{r.root}</span>
-                  </button>
-                  <button className="recent-del" title="Remove from CodeAtlas" aria-label={`Remove ${r.name}`}
-                    onClick={() => setRemovingRoot(removingRoot === r.root ? null : r.root)}>×</button>
-                </div>
-                {removingRoot === r.root && (
-                  <div className="confirm-box">
-                    <b>Remove {r.name} from Atlas?</b>
-                    <label>
-                      <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
-                      Delete .codeatlas folder in repo
-                    </label>
-                    <div className="row">
-                      <button className="danger" onClick={() => void removeRepo(r.root)}>Remove</button>
-                      <button onClick={() => setRemovingRoot(null)}>Cancel</button>
-                    </div>
+            <div className="sec-head">
+              <h4>Repositories ({recent.length})</h4>
+              {recent.length > 1 && (
+                <button className="mini-btn" onClick={() => api.updateAllProjects().then(() => refreshRecents()).catch(fail)}>
+                  Update all
+                </button>
+              )}
+            </div>
+            {recent.length === 0 && <p className="muted">No repositories added yet.</p>}
+            {recent.map((r) => {
+              const rBusy = r.phase === "scanning" || r.phase === "indexing";
+              const dotClass = rBusy ? "busy" : r.phase === "error" ? "err" : (r.auto_update && r.indexed) ? "ok" : "off";
+              return (
+                <div key={r.root}>
+                  <div className="recent-row">
+                    <button className="recent" onClick={() => void open(r.root)} title={`${r.root}\n${r.message ?? ""}`}>
+                      <div className="recent-title">
+                        <i className={`mini-dot ${dotClass}`} />
+                        <b>{r.name}</b>
+                      </div>
+                      <span>{r.root}</span>
+                    </button>
+                    <button className="recent-del" title="Remove from CodeAtlas" aria-label={`Remove ${r.name}`}
+                      onClick={() => setRemovingRoot(removingRoot === r.root ? null : r.root)}>×</button>
                   </div>
-                )}
-              </div>
-            ))}
+                  {removingRoot === r.root && (
+                    <div className="confirm-box">
+                      <b>Remove {r.name} from Atlas?</b>
+                      <label>
+                        <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
+                        Delete .codeatlas folder in repo
+                      </label>
+                      <div className="row">
+                        <button className="danger" onClick={() => void removeRepo(r.root)}>Remove</button>
+                        <button onClick={() => setRemovingRoot(null)}>Cancel</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </section>
         ) : (
           <section>
@@ -167,7 +262,7 @@ export default function App() {
                 : <button className="primary" onClick={() => api.startIndex().then(() => api.status().then(setStatus)).catch(fail)}>
                     {phase === "ready" ? "Update" : "Index"}
                   </button>}
-              <button onClick={close}>Close</button>
+              <button onClick={close} title="Return to repository list (background watching continues)">← All repos</button>
               <button className="recent-del" title="Remove repository from CodeAtlas"
                 onClick={() => setRemovingRoot(removingRoot === root ? null : root)}>Remove</button>
             </div>
@@ -191,7 +286,7 @@ export default function App() {
             </div>
             <label className="switch">
               <input type="checkbox" checked={status?.auto_update ?? false}
-                onChange={(e) => api.setAutoUpdate(e.target.checked).then(() => api.status().then(setStatus)).catch(fail)} />
+                onChange={(e) => api.setAutoUpdate(e.target.checked).then(() => { api.status().then(setStatus); refreshRecents(); }).catch(fail)} />
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
@@ -210,7 +305,71 @@ export default function App() {
       <main className="main">
         {error && <div className="error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
         {!root ? (
-          <div className="empty"><h2>Explore your codebase as a graph</h2><p>Open a project folder to index symbols, dependencies and calls — all locally.</p></div>
+          recent.length === 0 ? (
+            <div className="empty">
+              <h2>Watch &amp; index your repositories</h2>
+              <p>Add one or multiple repositories (Ctrl+Click in the folder picker). All enabled repositories auto-index in the background while CodeAtlas runs or sits in the system tray.</p>
+              <button className="primary" onClick={() => void addWatchedRepos()}>+ Select repositories…</button>
+            </div>
+          ) : (
+            <div className="scroll pad">
+              <div className="dash-head">
+                <div>
+                  <h2>Watched Repositories ({watchingCount} active / {recent.length} total)</h2>
+                  <p className="muted">All enabled repositories stay watched simultaneously while CodeAtlas is running or minimized to the system tray. Open Codex directly in any indexed repository folder to start chatting.</p>
+                </div>
+                <div className="dash-actions">
+                  <button onClick={() => api.updateAllProjects().then(() => refreshRecents()).catch(fail)}>Update all</button>
+                  <button className="primary" onClick={() => void addWatchedRepos()}>+ Add repositories…</button>
+                </div>
+              </div>
+              <div className="repo-grid">
+                {recent.map((r) => {
+                  const rBusy = r.phase === "scanning" || r.phase === "indexing";
+                  const rPct = r.total && r.total > 0 ? Math.min(100, ((r.current ?? 0) / r.total) * 100) : 0;
+                  const dotClass = rBusy ? "busy" : r.phase === "error" ? "err" : (r.auto_update && r.indexed) ? "ok" : "off";
+                  const badgeText = rBusy
+                    ? `${r.phase}${r.total ? ` ${r.current ?? 0}/${r.total}` : ""}`
+                    : r.phase === "error"
+                      ? "error"
+                      : r.auto_update && r.indexed
+                        ? "watching · ready"
+                        : r.indexed
+                          ? "paused · indexed"
+                          : "not indexed";
+                  return (
+                    <div className="repo-card" key={r.root}>
+                      <div className="repo-card-top">
+                        <div className="repo-card-title" onClick={() => void open(r.root)} role="button" tabIndex={0}
+                          onKeyDown={(e) => e.key === "Enter" && void open(r.root)}>
+                          <b>{r.name}</b>
+                          <span>{r.root}</span>
+                        </div>
+                        <span className={`repo-badge ${dotClass}`}><i className={`mini-dot ${dotClass}`} />{badgeText}</span>
+                      </div>
+                      {rBusy && <div className="bar"><i style={{ width: `${rPct}%` }} /></div>}
+                      {r.message && <p className="muted repo-msg">{r.message}</p>}
+                      <div className="repo-card-foot">
+                        <label className="repo-watch-toggle">
+                          <input type="checkbox" checked={Boolean(r.auto_update)}
+                            onChange={(e) => void toggleRepoWatch(r.root, e.target.checked)} />
+                          Auto-watch
+                        </label>
+                        <div className="repo-card-btns">
+                          {rBusy ? (
+                            <button onClick={() => api.cancelIndex(r.root).then(refreshRecents).catch(fail)}>Cancel</button>
+                          ) : (
+                            <button onClick={() => void triggerRepoIndex(r.root)}>{r.indexed ? "Update" : "Index"}</button>
+                          )}
+                          <button className="primary" onClick={() => void open(r.root)}>Open graph</button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )
         ) : (
           <>
             <nav className="tabs">{TABS.map((t) => <button key={t} className={t === tab ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</nav>

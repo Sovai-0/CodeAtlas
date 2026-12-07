@@ -273,14 +273,14 @@ dependencies = [
 
 [[package]]
 name = "atlas-contract"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "atlas-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "atlas-contract",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "atlas-contract",
  "regex",
@@ -703,7 +703,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "codeatlas"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "atlas-contract",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "codeatlas-desktop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "atlas-core",

@@ -5,15 +5,17 @@ import type * as T from "./types";
 export const api = {
   recentProjects: () => invoke<T.RecentProject[]>("recent_projects"),
   openProject: (root: string) => invoke<string>("open_project", { root }),
+  watchProjects: (roots: string[]) => invoke<string[]>("watch_projects", { roots }),
   closeProject: () => invoke<void>("close_project"),
   removeProject: (root: string, deleteIndex = false) =>
     invoke<T.RemoveResult>("remove_project", { root, deleteIndex }),
   mcpConfig: () => invoke<T.McpSnippet>("mcp_config_snippet"),
   quit: () => invoke<void>("quit_app"),
   status: () => invoke<T.ProjectStatus>("project_status"),
-  startIndex: () => invoke<void>("start_index"),
-  cancelIndex: () => invoke<void>("cancel_index"),
-  setAutoUpdate: (enabled: boolean) => invoke<void>("set_auto_update", { enabled }),
+  startIndex: (root?: string) => invoke<void>("start_index", { root }),
+  updateAllProjects: () => invoke<number>("update_all_projects"),
+  cancelIndex: (root?: string) => invoke<void>("cancel_index", { root }),
+  setAutoUpdate: (enabled: boolean, root?: string) => invoke<void>("set_auto_update", { enabled, root }),
   overview: () => invoke<T.Overview>("project_overview"),
   graph: (req: T.GraphRequest) => invoke<T.GraphData>("project_graph", { ...req }),
   search: (query: string, limit = 30) => invoke<T.SearchHit[]>("project_search", { query, limit }),
@@ -24,9 +26,10 @@ export const api = {
   changes: (limit = 20) => invoke<T.ChangeEntry[]>("project_changes", { limit }),
   metrics: () => invoke<T.Metrics>("project_metrics"),
   installGuide: (target: string) => invoke<T.GuideResult>("install_agent_guide", { target }),
-  pickRoot: async (): Promise<string | null> => {
-    const r = await open({ directory: true, multiple: false, title: "Open project folder" });
-    return typeof r === "string" ? r : null;
+  pickRoots: async (): Promise<string[]> => {
+    const r = await open({ directory: true, multiple: true, title: "Select one or more repository folders" });
+    if (Array.isArray(r)) return r.filter((item): item is string => typeof item === "string");
+    return typeof r === "string" ? [r] : [];
   },
 };
 

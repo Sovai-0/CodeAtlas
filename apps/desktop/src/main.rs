@@ -5,6 +5,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, to_value, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -23,6 +24,8 @@ use tauri::{
 
 type AppResult<T> = Result<T, String>;
 
+const MAX_RECENT_PROJECTS: usize = 50;
+
 fn default_auto_update() -> bool {
     true
 }
@@ -35,15 +38,38 @@ struct ProjectEntry {
     auto_update: bool,
 }
 
+#[derive(Clone, Serialize)]
+struct ProjectSummary {
+    root: String,
+    name: String,
+    auto_update: bool,
+    indexed: bool,
+    phase: String,
+    current: usize,
+    total: usize,
+    message: String,
+}
+
 struct ActiveSession {
     session: Arc<Session>,
     worker: JoinHandle<()>,
 }
 
+impl ActiveSession {
+    fn stop(self) {
+        self.session.stopped.store(true, Ordering::Release);
+        self.session.cancelled.store(true, Ordering::Release);
+        let _ = self.session.refresh.try_send(());
+        let _ = self.worker.join();
+    }
+}
+
 struct Workspace {
-    active: Mutex<Option<ActiveSession>>,
+    selected: Mutex<Option<String>>,
+    sessions: Mutex<BTreeMap<String, ActiveSession>>,
     recents: Mutex<Vec<ProjectEntry>>,
     recents_path: PathBuf,
+    update_gate: Arc<Mutex<()>>,
 }
 
 struct Session {
@@ -53,19 +79,21 @@ struct Session {
     stopped: AtomicBool,
     cancelled: AtomicBool,
     refresh: SyncSender<()>,
+    update_gate: Arc<Mutex<()>>,
+}
+
+fn norm_project_key(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    let stripped = trimmed.trim_end_matches('/');
+    if cfg!(windows) {
+        stripped.to_lowercase()
+    } else {
+        stripped.to_string()
+    }
 }
 
 fn same_project_path(left: &str, right: &str) -> bool {
-    let norm = |p: &str| {
-        let trimmed = p.trim().replace('\\', "/");
-        let stripped = trimmed.trim_end_matches('/');
-        if cfg!(windows) {
-            stripped.to_lowercase()
-        } else {
-            stripped.to_string()
-        }
-    };
-    norm(left) == norm(right)
+    norm_project_key(left) == norm_project_key(right)
 }
 
 fn persist_recents(path: &Path, recents: &[ProjectEntry]) {
@@ -78,41 +106,140 @@ fn persist_recents(path: &Path, recents: &[ProjectEntry]) {
     }
 }
 
+fn resolve_auto_preference(root: &Path, saved_auto: Option<bool>) -> AppResult<bool> {
+    let config_file = atlas_core::index_dir(root).join("config.json");
+    if config_file.is_file() {
+        let disk_auto = Config::read(root).map_err(error)?.auto_update;
+        Ok(match saved_auto {
+            Some(false) if !disk_auto => false,
+            Some(saved) => saved && disk_auto,
+            None => disk_auto,
+        })
+    } else {
+        Ok(saved_auto.unwrap_or(true))
+    }
+}
+
 impl Workspace {
     fn session(&self) -> AppResult<Arc<Session>> {
-        self.active
+        let selected_key = self
+            .selected
             .lock()
             .unwrap()
-            .as_ref()
+            .clone()
+            .ok_or_else(|| "Open a project folder first".to_string())?;
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(&selected_key)
             .map(|entry| Arc::clone(&entry.session))
             .ok_or_else(|| "Open a project folder first".into())
     }
 
-    fn stop(&self) {
-        let current = self.active.lock().unwrap().take();
-        if let Some(active) = current {
-            active.session.stopped.store(true, Ordering::Release);
-            active.session.cancelled.store(true, Ordering::Release);
-            let _ = active.session.refresh.try_send(());
-            let _ = active.worker.join();
+    fn session_by_key(&self, key: &str) -> Option<Arc<Session>> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|entry| Arc::clone(&entry.session))
+    }
+
+    fn ensure_session(
+        &self,
+        root: PathBuf,
+        auto: bool,
+        run_initial_index: bool,
+        has_existing_index: bool,
+    ) -> Arc<Session> {
+        let key = norm_project_key(&root.display().to_string());
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(existing) = sessions.get(&key) {
+            let session = Arc::clone(&existing.session);
+            session.auto.store(auto, Ordering::Release);
+            if run_initial_index {
+                let _ = session.refresh.try_send(());
+            }
+            return session;
+        }
+        let active = Session::start(
+            root,
+            auto,
+            run_initial_index,
+            has_existing_index,
+            Arc::clone(&self.update_gate),
+        );
+        let session = Arc::clone(&active.session);
+        sessions.insert(key, active);
+        session
+    }
+
+    fn stop_key(&self, key: &str) -> bool {
+        let removed = self.sessions.lock().unwrap().remove(key);
+        if let Some(active) = removed {
+            active.stop();
+            true
+        } else {
+            false
         }
     }
 
-    fn stop_if_matching(&self, target_root: &str) -> bool {
-        let matches = self.active.lock().unwrap().as_ref().is_some_and(|entry| {
-            same_project_path(&entry.session.root.display().to_string(), target_root)
-        });
-        if matches {
-            self.stop();
+    fn stop_all(&self) {
+        *self.selected.lock().unwrap() = None;
+        let drained = std::mem::take(&mut *self.sessions.lock().unwrap());
+        for active in drained.into_values() {
+            active.stop();
         }
-        matches
+    }
+
+    fn prune_evicted_sessions(&self, keep_keys: &[String]) {
+        let evicted: Vec<ActiveSession> = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let remove_keys: Vec<String> = sessions
+                .keys()
+                .filter(|k| !keep_keys.iter().any(|keep| keep == *k))
+                .cloned()
+                .collect();
+            remove_keys
+                .into_iter()
+                .filter_map(|k| sessions.remove(&k))
+                .collect()
+        };
+        for active in evicted {
+            active.stop();
+        }
+    }
+
+    fn start_background_recents(&self) {
+        let entries = self.recents.lock().unwrap().clone();
+        for entry in entries {
+            let candidate = Path::new(&entry.root);
+            if !candidate.is_dir() {
+                continue;
+            }
+            let Ok(valid_root) = atlas_core::project_root(candidate) else {
+                continue;
+            };
+            let has_existing_index = atlas_core::has_index(&valid_root);
+            let preferred_auto =
+                resolve_auto_preference(&valid_root, Some(entry.auto_update)).unwrap_or(false);
+            // Never silently create `.codeatlas` on cold startup in an unindexed directory;
+            // automatically watch and refresh all repositories that have an index and auto_update on.
+            let active_auto = preferred_auto && has_existing_index;
+            self.ensure_session(valid_root, active_auto, active_auto, has_existing_index);
+        }
     }
 }
 
 impl Session {
-    fn start(root: PathBuf, auto: bool, has_existing_index: bool) -> ActiveSession {
+    fn start(
+        root: PathBuf,
+        auto: bool,
+        run_initial_index: bool,
+        has_existing_index: bool,
+        update_gate: Arc<Mutex<()>>,
+    ) -> ActiveSession {
         let (refresh, requested) = mpsc::sync_channel(1);
-        let initial_progress = if auto {
+        let initial_progress = if run_initial_index {
             Progress {
                 phase: "scanning".into(),
                 message: "Checking project files".into(),
@@ -121,7 +248,11 @@ impl Session {
         } else if has_existing_index {
             Progress {
                 phase: "ready".into(),
-                message: "Auto-update off · index ready".into(),
+                message: if auto {
+                    "Watching for changes".into()
+                } else {
+                    "Auto-update off · index ready".into()
+                },
                 ..Progress::default()
             }
         } else {
@@ -138,9 +269,10 @@ impl Session {
             stopped: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             refresh,
+            update_gate,
         });
         let worker_session = Arc::clone(&session);
-        let worker = std::thread::spawn(move || worker_session.run(requested, auto));
+        let worker = std::thread::spawn(move || worker_session.run(requested, run_initial_index));
         ActiveSession { session, worker }
     }
 
@@ -179,16 +311,39 @@ impl Session {
                 if self.stopped.load(Ordering::Acquire) {
                     break;
                 }
-                let result = atlas_core::update(
-                    &self.root,
-                    IndexJob {
-                        cancelled: &self.cancelled,
-                        rebuild: false,
-                        progress: &|progress| {
-                            *self.progress.lock().unwrap() = progress;
+                {
+                    let mut p = self.progress.lock().unwrap();
+                    if p.phase != "indexing" {
+                        p.phase = "scanning".into();
+                        p.message = "Checking project files".into();
+                        p.current = 0;
+                        p.total = 0;
+                    }
+                }
+                let gate_guard = self
+                    .update_gate
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.stopped.load(Ordering::Acquire) {
+                    drop(gate_guard);
+                    break;
+                }
+                let result = if self.cancelled.load(Ordering::Acquire) {
+                    Err(anyhow::anyhow!("Indexing cancelled"))
+                } else {
+                    atlas_core::update(
+                        &self.root,
+                        IndexJob {
+                            cancelled: &self.cancelled,
+                            rebuild: false,
+                            progress: &|progress| {
+                                *self.progress.lock().unwrap() = progress;
+                            },
                         },
-                    },
-                );
+                    )
+                };
+                drop(gate_guard);
+
                 if result.is_ok() {
                     let desired_auto = self.auto.load(Ordering::Acquire);
                     if let Ok(mut cfg) = Config::read(&self.root) {
@@ -210,10 +365,24 @@ impl Session {
                 } else if watch_error.is_some() && auto_enabled {
                     self.progress.lock().unwrap().message =
                         "Index ready · checking periodically".into();
+                } else if !self.auto.load(Ordering::Acquire) {
+                    let mut progress = self.progress.lock().unwrap();
+                    if progress.phase == "ready" {
+                        progress.message = "Auto-update off · index ready".into();
+                    }
                 }
                 fallback_checked = Instant::now();
             }
-            manual = requested.recv_timeout(Duration::from_millis(250)).is_ok();
+            let wait_ms = if dirty_since.is_some() {
+                200
+            } else if auto_enabled {
+                350
+            } else {
+                800
+            };
+            manual = requested
+                .recv_timeout(Duration::from_millis(wait_ms))
+                .is_ok();
         }
         drop(watcher);
     }
@@ -252,14 +421,54 @@ fn error(error: impl std::fmt::Display) -> String {
 }
 
 #[tauri::command]
-fn recent_projects(workspace: State<'_, Workspace>) -> Vec<ProjectEntry> {
-    workspace.recents.lock().unwrap().clone()
+fn recent_projects(workspace: State<'_, Workspace>) -> Vec<ProjectSummary> {
+    let entries = workspace.recents.lock().unwrap().clone();
+    entries
+        .into_iter()
+        .map(|entry| {
+            let key = norm_project_key(&entry.root);
+            let indexed = atlas_core::has_index(Path::new(&entry.root));
+            if let Some(session) = workspace.session_by_key(&key) {
+                let progress = session.progress.lock().unwrap().clone();
+                let auto_active = session.auto.load(Ordering::Acquire);
+                ProjectSummary {
+                    root: entry.root,
+                    name: entry.name,
+                    auto_update: auto_active,
+                    indexed,
+                    phase: progress.phase,
+                    current: progress.current,
+                    total: progress.total,
+                    message: progress.message,
+                }
+            } else {
+                ProjectSummary {
+                    root: entry.root,
+                    name: entry.name,
+                    auto_update: entry.auto_update && indexed,
+                    indexed,
+                    phase: if indexed {
+                        "ready".into()
+                    } else {
+                        "idle".into()
+                    },
+                    current: 0,
+                    total: 0,
+                    message: if indexed {
+                        "Index ready".into()
+                    } else {
+                        "Not indexed yet".into()
+                    },
+                }
+            }
+        })
+        .collect()
 }
 
-#[tauri::command]
-fn open_project(workspace: State<'_, Workspace>, root: String) -> AppResult<String> {
-    let root = atlas_core::project_root(Path::new(&root)).map_err(error)?;
+fn register_project_entry(workspace: &Workspace, raw_root: &str) -> AppResult<(String, String)> {
+    let root = atlas_core::project_root(Path::new(raw_root)).map_err(error)?;
     let root_str = root.display().to_string();
+    let key = norm_project_key(&root_str);
     let config_file = atlas_core::index_dir(&root).join("config.json");
     let has_config = config_file.is_file();
     let has_existing_index = atlas_core::has_index(&root);
@@ -272,17 +481,7 @@ fn open_project(workspace: State<'_, Workspace>, root: String) -> AppResult<Stri
         .find(|entry| same_project_path(&entry.root, &root_str))
         .map(|entry| entry.auto_update);
 
-    let auto = if has_config {
-        let disk_auto = Config::read(&root).map_err(error)?.auto_update;
-        // Respect explicit false stored in desktop preferences if config was recreated with defaults
-        match saved_auto {
-            Some(false) if !disk_auto => false,
-            Some(saved) => saved && disk_auto,
-            None => disk_auto,
-        }
-    } else {
-        saved_auto.unwrap_or(true)
-    };
+    let auto = resolve_auto_preference(&root, saved_auto)?;
 
     if has_config {
         if let Ok(mut cfg) = Config::read(&root) {
@@ -298,21 +497,49 @@ fn open_project(workspace: State<'_, Workspace>, root: String) -> AppResult<Stri
         name: atlas_core::project_name(&root),
         auto_update: auto,
     };
-    {
+    let keep_keys: Vec<String> = {
         let mut recents = workspace.recents.lock().unwrap();
         recents.retain(|entry| !same_project_path(&entry.root, &project.root));
         recents.insert(0, project.clone());
-        recents.truncate(20);
+        recents.truncate(MAX_RECENT_PROJECTS);
         persist_recents(&workspace.recents_path, &recents);
+        recents
+            .iter()
+            .map(|entry| norm_project_key(&entry.root))
+            .collect()
+    };
+    workspace.prune_evicted_sessions(&keep_keys);
+
+    let already_watching = workspace
+        .session_by_key(&key)
+        .is_some_and(|s| s.auto.load(Ordering::Acquire) && has_existing_index);
+    workspace.ensure_session(root, auto, auto && !already_watching, has_existing_index);
+    Ok((project.root, key))
+}
+
+#[tauri::command]
+fn open_project(workspace: State<'_, Workspace>, root: String) -> AppResult<String> {
+    let (project_root, key) = register_project_entry(&workspace, &root)?;
+    *workspace.selected.lock().unwrap() = Some(key);
+    Ok(project_root)
+}
+
+#[tauri::command]
+fn watch_projects(workspace: State<'_, Workspace>, roots: Vec<String>) -> AppResult<Vec<String>> {
+    let mut added = Vec::with_capacity(roots.len());
+    // Insert in reverse so the first picked folder ends up at the top of recents.
+    for raw in roots.iter().rev() {
+        let (project_root, _) = register_project_entry(&workspace, raw)?;
+        added.push(project_root);
     }
-    workspace.stop();
-    *workspace.active.lock().unwrap() = Some(Session::start(root, auto, has_existing_index));
-    Ok(project.root)
+    added.reverse();
+    Ok(added)
 }
 
 #[tauri::command]
 fn close_project(workspace: State<'_, Workspace>) {
-    workspace.stop();
+    // Return UI to the multi-repository dashboard while keeping background watchers alive.
+    *workspace.selected.lock().unwrap() = None;
 }
 
 #[tauri::command]
@@ -322,16 +549,34 @@ fn remove_project(
     delete_index: Option<bool>,
 ) -> AppResult<Value> {
     let canonical = atlas_core::project_root(Path::new(&root)).ok();
-    let match_key = canonical
+    let match_str = canonical
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| root.clone());
+    let key_primary = norm_project_key(&match_str);
+    let key_raw = norm_project_key(&root);
 
-    let was_open = workspace.stop_if_matching(&match_key) || workspace.stop_if_matching(&root);
+    let mut was_selected = false;
+    {
+        let mut selected = workspace.selected.lock().unwrap();
+        if selected
+            .as_ref()
+            .is_some_and(|sel| sel == &key_primary || sel == &key_raw)
+        {
+            *selected = None;
+            was_selected = true;
+        }
+    }
+
+    workspace.stop_key(&key_primary);
+    if key_raw != key_primary {
+        workspace.stop_key(&key_raw);
+    }
+
     {
         let mut recents = workspace.recents.lock().unwrap();
         recents.retain(|entry| {
-            !same_project_path(&entry.root, &match_key) && !same_project_path(&entry.root, &root)
+            !same_project_path(&entry.root, &match_str) && !same_project_path(&entry.root, &root)
         });
         persist_recents(&workspace.recents_path, &recents);
     }
@@ -344,14 +589,14 @@ fn remove_project(
     }
     Ok(json!({
         "removed": true,
-        "closed_active": was_open,
+        "closed_active": was_selected,
         "deleted_index": deleted_index,
     }))
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle, workspace: State<'_, Workspace>) {
-    workspace.stop();
+    workspace.stop_all();
     app.exit(0);
 }
 
@@ -373,25 +618,73 @@ fn project_status(workspace: State<'_, Workspace>) -> ProjectStatus {
     }
 }
 
+fn resolve_target_session(workspace: &Workspace, root: Option<String>) -> AppResult<Arc<Session>> {
+    if let Some(target_root) = root {
+        let valid_root = atlas_core::project_root(Path::new(&target_root)).map_err(error)?;
+        let key = norm_project_key(&valid_root.display().to_string());
+        if let Some(existing) = workspace.session_by_key(&key) {
+            return Ok(existing);
+        }
+        let saved_auto = workspace
+            .recents
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|entry| norm_project_key(&entry.root) == key)
+            .map(|entry| entry.auto_update);
+        let has_existing_index = atlas_core::has_index(&valid_root);
+        let auto = resolve_auto_preference(&valid_root, saved_auto)? && has_existing_index;
+        Ok(workspace.ensure_session(valid_root, auto, false, has_existing_index))
+    } else {
+        workspace.session()
+    }
+}
+
 #[tauri::command]
-fn start_index(workspace: State<'_, Workspace>) -> AppResult<()> {
-    let session = workspace.session()?;
+fn start_index(workspace: State<'_, Workspace>, root: Option<String>) -> AppResult<()> {
+    let session = resolve_target_session(&workspace, root)?;
     let _ = session.refresh.try_send(());
     Ok(())
 }
 
 #[tauri::command]
-fn cancel_index(workspace: State<'_, Workspace>) -> AppResult<()> {
-    workspace
-        .session()?
-        .cancelled
-        .store(true, Ordering::Release);
+fn update_all_projects(workspace: State<'_, Workspace>) -> AppResult<usize> {
+    let entries = workspace.recents.lock().unwrap().clone();
+    let mut queued = 0usize;
+    for entry in entries {
+        let candidate = Path::new(&entry.root);
+        if !candidate.is_dir() {
+            continue;
+        }
+        let Ok(valid_root) = atlas_core::project_root(candidate) else {
+            continue;
+        };
+        let has_existing_index = atlas_core::has_index(&valid_root);
+        if !entry.auto_update && !has_existing_index {
+            continue;
+        }
+        let session =
+            workspace.ensure_session(valid_root, entry.auto_update, false, has_existing_index);
+        let _ = session.refresh.try_send(());
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+#[tauri::command]
+fn cancel_index(workspace: State<'_, Workspace>, root: Option<String>) -> AppResult<()> {
+    let session = resolve_target_session(&workspace, root)?;
+    session.cancelled.store(true, Ordering::Release);
     Ok(())
 }
 
 #[tauri::command]
-fn set_auto_update(workspace: State<'_, Workspace>, enabled: bool) -> AppResult<()> {
-    let session = workspace.session()?;
+fn set_auto_update(
+    workspace: State<'_, Workspace>,
+    enabled: bool,
+    root: Option<String>,
+) -> AppResult<()> {
+    let session = resolve_target_session(&workspace, root)?;
     let root_str = session.root.display().to_string();
 
     // Always persist in global desktop project settings so deleting .codeatlas never resets this
@@ -603,15 +896,20 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let recents_path = app.path().app_config_dir()?.join("projects.json");
-            let recents = fs::read(&recents_path)
+            let mut recents: Vec<ProjectEntry> = fs::read(&recents_path)
                 .ok()
                 .and_then(|data| serde_json::from_slice(&data).ok())
                 .unwrap_or_default();
-            app.manage(Workspace {
-                active: Mutex::new(None),
+            recents.truncate(MAX_RECENT_PROJECTS);
+            let workspace = Workspace {
+                selected: Mutex::new(None),
+                sessions: Mutex::new(BTreeMap::new()),
                 recents: Mutex::new(recents),
                 recents_path,
-            });
+                update_gate: Arc::new(Mutex::new(())),
+            };
+            workspace.start_background_recents();
+            app.manage(workspace);
 
             let show = MenuItem::with_id(app, "show", "Show CodeAtlas", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "Quit CodeAtlas", true, None::<&str>)?;
@@ -633,7 +931,7 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main(app),
                     "quit" => {
-                        app.state::<Workspace>().stop();
+                        app.state::<Workspace>().stop_all();
                         app.exit(0);
                     }
                     _ => {}
@@ -653,11 +951,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             recent_projects,
             open_project,
+            watch_projects,
             close_project,
             remove_project,
             quit_app,
             project_status,
             start_index,
+            update_all_projects,
             cancel_index,
             set_auto_update,
             mcp_config_snippet,
@@ -672,4 +972,111 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("CodeAtlas desktop failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_repo_sessions_watch_and_auto_update_concurrently() {
+        let base = std::env::temp_dir().join(format!(
+            "codeatlas-multirepo-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        let workspace = Workspace {
+            selected: Mutex::new(None),
+            sessions: Mutex::new(BTreeMap::new()),
+            recents: Mutex::new(Vec::new()),
+            recents_path: base.join("projects.json"),
+            update_gate: Arc::new(Mutex::new(())),
+        };
+
+        let mut repos = Vec::new();
+        for idx in 0..3 {
+            let repo = base.join(format!("repo_{idx}"));
+            fs::create_dir_all(repo.join("src")).unwrap();
+            fs::write(
+                repo.join("src/lib.rs"),
+                format!("pub fn initial_{idx}() -> usize {{ {idx} }}\n"),
+            )
+            .unwrap();
+            let (registered_root, key) =
+                register_project_entry(&workspace, &repo.display().to_string()).unwrap();
+            *workspace.selected.lock().unwrap() = Some(key);
+            repos.push((PathBuf::from(registered_root), idx));
+        }
+
+        // Simulate user returning to the All Repositories view (or minimizing to tray)
+        *workspace.selected.lock().unwrap() = None;
+        assert_eq!(workspace.sessions.lock().unwrap().len(), 3);
+
+        // Wait for initial indexing of all 3 repositories to reach "ready"
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let all_ready = repos.iter().all(|(r, _)| {
+                let key = norm_project_key(&r.display().to_string());
+                workspace
+                    .session_by_key(&key)
+                    .is_some_and(|s| s.progress.lock().unwrap().phase == "ready")
+            });
+            if all_ready {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Timed out waiting for initial multi-repo index"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let initial_revs: Vec<u64> = repos
+            .iter()
+            .map(|(r, _)| atlas_core::overview(r).unwrap().revision)
+            .collect();
+
+        // Give watchers a brief moment and modify all 3 repositories concurrently on disk
+        std::thread::sleep(Duration::from_millis(250));
+        for (r, idx) in &repos {
+            fs::write(
+                r.join("src/lib.rs"),
+                format!(
+                    "pub fn initial_{idx}() -> usize {{ {idx} }}\npub fn live_added_{idx}() -> usize {{ 42 }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        // Verify all 3 repositories detect file changes and auto-update their SQLite indexes
+        let update_deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let all_updated = repos.iter().enumerate().all(|(i, (r, idx))| {
+                let Ok(ov) = atlas_core::overview(r) else {
+                    return false;
+                };
+                if ov.revision <= initial_revs[i] {
+                    return false;
+                }
+                atlas_core::search(r, &format!("live_added_{idx}"), 5)
+                    .map(|hits| !hits.is_empty())
+                    .unwrap_or(false)
+            });
+            if all_updated {
+                break;
+            }
+            assert!(
+                Instant::now() < update_deadline,
+                "Timed out waiting for concurrent background watcher updates"
+            );
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        workspace.stop_all();
+        let _ = fs::remove_dir_all(&base);
+    }
 }

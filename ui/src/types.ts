@@ -1,7 +1,16 @@
-export interface RecentProject { root: string; name: string; auto_update?: boolean }
+export type Phase = "idle" | "scanning" | "indexing" | "ready" | "cancelled" | "error";
+export interface RecentProject {
+  root: string;
+  name: string;
+  auto_update?: boolean;
+  indexed?: boolean;
+  phase?: Phase;
+  current?: number;
+  total?: number;
+  message?: string;
+}
 export interface RemoveResult { removed: boolean; closed_active: boolean; deleted_index: boolean }
 export interface McpSnippet { binary: string; json: string; toml: string }
-export type Phase = "idle" | "scanning" | "indexing" | "ready" | "cancelled" | "error";
 export interface ProjectStatus { phase: Phase; current: number; total: number; message: string; auto_update: boolean }
 export interface Overview {
   root: string; name: string; revision: number; indexed_at: number;
