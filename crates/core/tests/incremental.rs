@@ -965,3 +965,102 @@ fn v035_barrel_files_do_not_block_chain_anchor_and_fallback_test_checks_anchor_a
         "Expected expanded window for >80-line anchor, got {primary_span:?}"
     );
 }
+
+#[test]
+fn v040_proofs_ast_aligned_reads_hubs_edit_impact_and_shortest_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // Build a 34-line medium function `loadActor` (lines 2..35) to verify AST-aligned `[read]`
+    // snaps to the full function (2..35) instead of cutting off at +24 lines!
+    let mut medium_fn = String::from(
+        "import { prisma } from '../db';\nexport async function loadActor(sessionId: string) {\n",
+    );
+    medium_fn.push_str("  if (!sessionId) { return null; }\n");
+    for i in 0..28 {
+        medium_fn.push_str(&format!("  const step_{i} = {i};\n"));
+    }
+    medium_fn.push_str("  return prisma.staff.findFirst();\n}\n");
+
+    for (path, source) in [
+        ("prisma/schema.prisma", "model Staff {\n  id String @id\n  disabled Boolean\n}\n"),
+        ("src/db.ts", "export const prisma = new PrismaClient();\n"),
+        ("src/auth/actor.ts", medium_fn.as_str()),
+        ("src/auth/guard.ts", "import { loadActor } from './actor';\nexport async function requireStaff(sid: string) {\n  if (sid === 'expired') { return null; }\n  return loadActor(sid);\n}\n"),
+        ("src/app/api/staff/a/route.ts", "import { loadActor } from '../../../../auth/actor';\nexport async function GET() { return loadActor('a'); }\n"),
+        ("src/app/api/staff/b/route.ts", "import { loadActor } from '../../../../auth/actor';\nexport async function POST() { return loadActor('b'); }\n"),
+        ("src/app/api/staff/c/route.ts", "import { loadActor } from '../../../../auth/actor';\nexport async function PUT() { return loadActor('c'); }\n"),
+        ("src/app/api/staff/d/route.ts", "import { loadActor } from '../../../../auth/actor';\nexport async function DELETE() { return loadActor('d'); }\n"),
+        ("src/ui/panel.tsx", "export function StaffPanel() {\n  return fetch(`/api/staff/${'a'}`);\n}\n"),
+        ("src/auth/actor.test.ts", "import { requireStaff } from './guard';\nit('rejects expired session before loading actor', async () => {\n  expect(await requireStaff('expired')).toBeNull();\n});\n"),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), source).unwrap();
+    }
+    refresh(root).unwrap();
+
+    // 1. L0 includes `[subsystems]` and `[hubs]` (loadActor has 5 distinct callers -> hub!)
+    let l0 = build_context_pack(root, "", ContextLevel::L0, 1200, None, None, &[]).unwrap();
+    let l0_acf = format::render_context_acf(&l0);
+    assert!(
+        l0_acf.contains("[subsystems]")
+            && l0_acf.contains("[hubs]")
+            && l0_acf.contains("loadActor"),
+        "{l0_acf}"
+    );
+
+    // 2. L2 diagnostic query produces `[proof]` with real assertion/call lines AND snaps 34-line
+    //    `loadActor` `[read]` window to full function end (line 35) without mid-function truncation!
+    let diag = build_context_pack(
+        root,
+        "why expired staff session fails when loading actor test",
+        ContextLevel::L2,
+        1500,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let diag_acf = format::render_context_acf(&diag);
+    assert!(diag_acf.contains("[proof]"), "{diag_acf}");
+    assert!(diag_acf.contains("toBeNull()"), "{diag_acf}");
+    let actor_span = diag
+        .read_spans
+        .iter()
+        .find(|s| s.path == "src/auth/actor.ts")
+        .expect("expected read span on actor.ts");
+    assert_eq!(
+        (actor_span.start_line, actor_span.end_line),
+        (2, 33),
+        "Expected AST-snapped full function span 2..=33, got {actor_span:?}"
+    );
+
+    // 3. Edit-intent query surfaces `hub:5` badge AND `<- impact` caller sites!
+    let edit_pack = build_context_pack(
+        root,
+        "change signature of loadActor and add parameter",
+        ContextLevel::L2,
+        1500,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let edit_acf = format::render_context_acf(&edit_pack);
+    assert!(
+        edit_acf.contains("hub:5") && edit_acf.contains("<- impact"),
+        "{edit_acf}"
+    );
+
+    // 4. Shortest path A↔B connects UI `StaffPanel` -> template API route -> `loadActor` -> Prisma `Staff`!
+    let (_, path_opt) = atlas_core::inspect_path(root, "StaffPanel", "Staff", 6).unwrap();
+    let sp = path_opt.expect("Expected shortest path from UI StaffPanel to Prisma model Staff");
+    assert!(sp.hops.len() >= 3, "{sp:?}");
+    let path_acf = format::render_path_acf(1, "StaffPanel", "Staff", Some(&sp));
+    assert!(
+        path_acf.contains("StaffPanel")
+            && path_acf.contains("loadActor")
+            && path_acf.contains("Staff"),
+        "{path_acf}"
+    );
+}

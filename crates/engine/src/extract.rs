@@ -11,6 +11,7 @@ struct Scope {
     id: String,
     name: String,
     kind: &'static str,
+    typed_vars: BTreeMap<String, String>,
 }
 
 pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
@@ -91,11 +92,19 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
             {
                 builder.add_entry_point(name, Some(&id), span.start_line, span.end_line);
             }
+            let mut typed_vars = parent
+                .as_ref()
+                .map(|p| p.typed_vars.clone())
+                .unwrap_or_default();
+            collect_scope_types(node, source, &mut typed_vars);
             parent = Some(Scope {
                 id,
                 name: qualified,
                 kind,
+                typed_vars,
             });
+        } else if let Some(scope) = parent.as_mut() {
+            collect_local_var_type(node, source, &mut scope.typed_vars);
         }
 
         if let Some(callee) = call_target(node, source) {
@@ -104,6 +113,24 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
                 .map_or(file.as_str(), |scope| scope.id.as_str());
             let evidence = location(builder, node);
             builder.add_reference(id, callee.as_str(), KIND_CALL, evidence.clone());
+            if let Some(scope) = parent.as_ref() {
+                let stripped = callee
+                    .strip_prefix("this.")
+                    .or_else(|| callee.strip_prefix("self."))
+                    .unwrap_or(callee.as_str());
+                if let Some((recv, method)) = stripped.split_once('.') {
+                    if !method.contains('.') {
+                        if let Some(type_name) = scope.typed_vars.get(recv) {
+                            builder.add_reference(
+                                id,
+                                &format!("{type_name}.{method}"),
+                                "typed_call",
+                                evidence.clone(),
+                            );
+                        }
+                    }
+                }
+            }
             if matches!(builder.language(), "JavaScript" | "TypeScript" | "TSX") {
                 if let Some((model, operation)) = prisma_operation(node, source) {
                     let line = node.start_position().row as u32 + 1;
@@ -177,6 +204,49 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
                             );
                         }
                         _ => {}
+                    }
+                } else if matches!(
+                    callee.as_str(),
+                    "fetch"
+                        | "axios.get"
+                        | "axios.post"
+                        | "axios.put"
+                        | "axios.delete"
+                        | "axios.patch"
+                ) {
+                    if let Some(pattern) = node
+                        .child_by_field_name("arguments")
+                        .and_then(|args| args.named_child(0))
+                        .and_then(|val| as_api_template_path(text(val, source)))
+                    {
+                        let method = callee
+                            .strip_prefix("axios.")
+                            .unwrap_or("any")
+                            .to_ascii_uppercase();
+                        builder.add_reference(
+                            id,
+                            &format!("{method} {pattern}"),
+                            KIND_API_CLIENT,
+                            evidence.clone(),
+                        );
+                    }
+                }
+            } else if let Some(args) = node.child_by_field_name("arguments") {
+                // Wrapper HTTP helpers (`apiPost('/api/...')`, `request(\`/api/.../${id}\`)`)
+                for arg_idx in 0..args.named_child_count().min(2) {
+                    if let Some(arg_node) = args.named_child(arg_idx as u32) {
+                        if let Some(api_path) = as_api_template_path(text(arg_node, source)) {
+                            if is_likely_api_endpoint(&api_path) {
+                                let method = infer_http_verb(&callee);
+                                builder.add_reference(
+                                    id,
+                                    &format!("{method} {api_path}"),
+                                    KIND_API_CLIENT,
+                                    evidence.clone(),
+                                );
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -485,8 +555,20 @@ fn record_import(builder: &mut AnalysisBuilder, node: Node<'_>, source: &str, fi
                 }
             }
         }
-        "use_declaration" | "using_directive" | "import_declaration" | "import_header"
-        | "import" => {
+        "use_declaration" if builder.language() == "Rust" => {
+            let is_pub = raw.starts_with("pub ") || raw.starts_with("pub(");
+            let body = raw
+                .trim_end_matches(';')
+                .split_once("use ")
+                .map_or("", |(_, rest)| rest.trim());
+            for (module, orig, alias) in expand_rust_use(body) {
+                if !module.is_empty() {
+                    builder.add_reference(file, &module, KIND_IMPORT, evidence.clone());
+                    binding(builder, file, &module, &orig, &alias, &evidence, is_pub);
+                }
+            }
+        }
+        "using_directive" | "import_declaration" | "import_header" | "import" => {
             let target = raw
                 .trim_end_matches(';')
                 .split_once(' ')
@@ -497,7 +579,9 @@ fn record_import(builder: &mut AnalysisBuilder, node: Node<'_>, source: &str, fi
         }
         "mod_item" if raw.ends_with(';') => {
             if let Some(name) = field_text(node, "name", source) {
-                builder.add_reference(file, name, KIND_IMPORT, evidence);
+                let is_pub = raw.starts_with("pub ") || raw.starts_with("pub(");
+                builder.add_reference(file, name, KIND_IMPORT, evidence.clone());
+                binding(builder, file, name, "*", name, &evidence, is_pub);
             }
         }
         _ => {}
@@ -766,6 +850,300 @@ pub fn as_literal(value: &str) -> Option<&str> {
     let inner = value.strip_prefix(quote)?.strip_suffix(quote)?;
     (!inner.is_empty() && !inner.contains(['\n', '\\']) && !inner.contains("$\u{7b}"))
         .then_some(inner)
+}
+
+fn as_api_template_path(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let quote = trimmed.chars().next()?;
+    if !matches!(quote, '\'' | '"' | '\u{60}') {
+        return None;
+    }
+    let inner = trimmed.strip_prefix(quote)?.strip_suffix(quote)?.trim();
+    if !inner.starts_with('/') || inner.starts_with("//") || inner.contains(['\n', '\r', ' ']) {
+        return None;
+    }
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '$' && chars.peek() == Some(&'{') {
+            chars.next();
+            let mut depth = 1usize;
+            for next in chars.by_ref() {
+                if next == '{' {
+                    depth += 1;
+                } else if next == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            out.push_str("{param}");
+        } else {
+            out.push(ch);
+        }
+    }
+    let path_only = out.split(['?', '#']).next().unwrap_or(&out);
+    (path_only.len() > 1).then(|| path_only.to_string())
+}
+
+fn is_likely_api_endpoint(path: &str) -> bool {
+    path.starts_with("/api/")
+        || path.starts_with("/v1/")
+        || path.starts_with("/v2/")
+        || path.starts_with("/trpc/")
+        || path.starts_with("/graphql")
+}
+
+fn infer_http_verb(callee: &str) -> &'static str {
+    let lower = callee.to_ascii_lowercase();
+    let tail = lower.rsplit('.').next().unwrap_or(&lower);
+    if tail.contains("post") {
+        "POST"
+    } else if tail.contains("delete") || tail.contains("remove") {
+        "DELETE"
+    } else if tail.contains("patch") {
+        "PATCH"
+    } else if tail.contains("put") {
+        "PUT"
+    } else if tail == "get" || tail.starts_with("get_") || tail.ends_with("get") {
+        "GET"
+    } else {
+        "ANY"
+    }
+}
+
+fn expand_rust_use(tree: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    expand_rust_use_inner("", tree.trim(), &mut out);
+    out
+}
+
+fn expand_rust_use_inner(prefix: &str, tree: &str, out: &mut Vec<(String, String, String)>) {
+    let tree = tree.trim();
+    if tree.is_empty() {
+        return;
+    }
+    if let Some(open) = tree.find('{') {
+        if let Some(close) = tree.rfind('}') {
+            let head = tree[..open].trim().trim_end_matches("::");
+            let combined = if prefix.is_empty() {
+                head.to_string()
+            } else if head.is_empty() {
+                prefix.to_string()
+            } else {
+                format!("{prefix}::{head}")
+            };
+            let inner = &tree[open + 1..close];
+            let mut depth = 0usize;
+            let mut start = 0usize;
+            for (idx, ch) in inner.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth = depth.saturating_sub(1),
+                    ',' if depth == 0 => {
+                        expand_rust_use_inner(&combined, &inner[start..idx], out);
+                        start = idx + 1;
+                    }
+                    _ => {}
+                }
+            }
+            expand_rust_use_inner(&combined, &inner[start..], out);
+            return;
+        }
+    }
+    let (path_part, alias_opt) = tree
+        .split_once(" as ")
+        .map_or((tree.trim(), None), |(p, a)| (p.trim(), Some(a.trim())));
+    if path_part == "self" {
+        if !prefix.is_empty() {
+            let name = prefix.rsplit("::").next().unwrap_or(prefix);
+            let alias = alias_opt.unwrap_or(name);
+            out.push((prefix.to_string(), "*".to_string(), alias.to_string()));
+        }
+        return;
+    }
+    let full = if prefix.is_empty() {
+        path_part.to_string()
+    } else {
+        format!("{prefix}::{path_part}")
+    };
+    if full.ends_with("::*") {
+        let module = full.trim_end_matches("::*");
+        out.push((module.to_string(), "*".to_string(), "*".to_string()));
+    } else if let Some((module, item)) = full.rsplit_once("::") {
+        let alias = alias_opt.unwrap_or(item);
+        if alias != "_" {
+            out.push((module.to_string(), item.to_string(), alias.to_string()));
+        }
+    } else if !full.is_empty() {
+        let alias = alias_opt.unwrap_or(&full);
+        out.push((full.clone(), "*".to_string(), alias.to_string()));
+    }
+}
+
+fn clean_declared_type(raw: &str) -> Option<String> {
+    let mut s = raw
+        .trim()
+        .trim_start_matches(':')
+        .trim_start_matches('&')
+        .trim_start_matches("mut ")
+        .trim();
+    if let Some((head, _)) = s.split_once('=').or_else(|| s.split_once('|')) {
+        s = head.trim();
+    }
+    // Unwrap common container wrappers (`Arc<T>`, `Box<T>`, `Promise<T>`, `Option<T>`, `Optional[T]`)
+    for wrapper in [
+        "Arc<",
+        "Rc<",
+        "Box<",
+        "Mutex<",
+        "RwLock<",
+        "Option<",
+        "Promise<",
+        "Readonly<",
+        "Optional[",
+    ] {
+        if let Some(inner) = s.strip_prefix(wrapper) {
+            s = inner
+                .trim_end_matches('>')
+                .trim_end_matches(']')
+                .trim()
+                .trim_start_matches('&')
+                .trim_start_matches("mut ")
+                .trim();
+        }
+    }
+    let base = s
+        .split(['<', '[', ' ', '?', ';', ')'])
+        .next()
+        .unwrap_or("")
+        .rsplit([':', '.'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.len() >= 2
+        && base.starts_with(char::is_uppercase)
+        && !matches!(
+            base,
+            "String"
+                | "Boolean"
+                | "Number"
+                | "Object"
+                | "Array"
+                | "Record"
+                | "Map"
+                | "Set"
+                | "Vec"
+                | "BTreeMap"
+                | "BTreeSet"
+                | "HashMap"
+                | "HashSet"
+                | "Result"
+                | "Any"
+                | "Unknown"
+        )
+        && base.chars().all(|c| c.is_alphanumeric() || c == '_')
+    {
+        Some(base.to_string())
+    } else {
+        None
+    }
+}
+
+fn collect_scope_types(node: Node<'_>, source: &str, out: &mut BTreeMap<String, String>) {
+    if let Some(params) = node
+        .child_by_field_name("parameters")
+        .or_else(|| node.child_by_field_name("formal_parameters"))
+    {
+        let mut cursor = params.walk();
+        for param in params.named_children(&mut cursor) {
+            let var_opt = param
+                .child_by_field_name("pattern")
+                .or_else(|| param.child_by_field_name("name"))
+                .map(|n| text(n, source).trim().trim_start_matches("mut ").trim());
+            let ty_opt = param
+                .child_by_field_name("type")
+                .and_then(|n| clean_declared_type(text(n, source)));
+            if let (Some(var), Some(ty)) = (var_opt, ty_opt) {
+                if !var.is_empty() && var.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                    out.insert(var.to_string(), ty);
+                }
+            }
+        }
+    }
+    if let Some(body) = node.child_by_field_name("body") {
+        let mut cursor = body.walk();
+        for member in body.named_children(&mut cursor) {
+            if matches!(
+                member.kind(),
+                "public_field_definition"
+                    | "field_declaration"
+                    | "property_declaration"
+                    | "field_definition"
+            ) {
+                let name_opt = member
+                    .child_by_field_name("name")
+                    .or_else(|| member.child_by_field_name("declarator"))
+                    .map(|n| text(n, source).trim());
+                let ty_opt = member
+                    .child_by_field_name("type")
+                    .and_then(|n| clean_declared_type(text(n, source)));
+                if let (Some(name), Some(ty)) = (name_opt, ty_opt) {
+                    if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                        out.insert(name.to_string(), ty);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_local_var_type(node: Node<'_>, source: &str, out: &mut BTreeMap<String, String>) {
+    if !matches!(
+        node.kind(),
+        "variable_declarator" | "let_declaration" | "assignment"
+    ) {
+        return;
+    }
+    let Some(name_node) = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("pattern"))
+        .or_else(|| node.child_by_field_name("left"))
+    else {
+        return;
+    };
+    let var = text(name_node, source)
+        .trim()
+        .trim_start_matches("mut ")
+        .trim();
+    if var.is_empty() || !var.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return;
+    }
+    if let Some(ty) = node
+        .child_by_field_name("type")
+        .and_then(|n| clean_declared_type(text(n, source)))
+    {
+        out.insert(var.to_string(), ty);
+        return;
+    }
+    if let Some(val) = node
+        .child_by_field_name("value")
+        .or_else(|| node.child_by_field_name("right"))
+    {
+        let ctor_raw = if val.kind() == "new_expression" {
+            val.child_by_field_name("constructor")
+                .map(|c| text(c, source))
+        } else if matches!(val.kind(), "call" | "call_expression") {
+            val.child_by_field_name("function")
+                .map(|c| text(c, source).split("::").next().unwrap_or_default())
+        } else {
+            None
+        };
+        if let Some(ty) = ctor_raw.and_then(clean_declared_type) {
+            out.insert(var.to_string(), ty);
+        }
+    }
 }
 
 fn location(builder: &AnalysisBuilder, node: Node<'_>) -> atlas_contract::Span {

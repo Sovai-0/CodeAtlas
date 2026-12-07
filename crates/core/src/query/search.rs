@@ -1,0 +1,1062 @@
+use super::{direct_edges, escape_like, node_by_id, row_json};
+use crate::{budget, memory, semantic};
+use anyhow::Result;
+use atlas_contract::{Confidence, Node};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+#[derive(Clone)]
+pub(crate) struct RankedCandidate {
+    pub(crate) node: Node,
+    pub(crate) score: f64,
+    pub(crate) reason: String,
+    pub(crate) evidence_line: u32,
+    pub(crate) lexical_terms: usize,
+}
+
+pub(crate) fn searchable(text: &str) -> String {
+    let mut split = String::with_capacity(text.len());
+    let mut previous_lower = false;
+    for current in text.chars() {
+        if matches!(current, '_' | '/' | '.' | ':' | '-') {
+            split.push(' ');
+            previous_lower = false;
+            continue;
+        }
+        if current.is_uppercase() && previous_lower {
+            split.push(' ');
+        }
+        split.push(current);
+        previous_lower = current.is_lowercase() || current.is_ascii_digit();
+    }
+    if split.len() == text.len() {
+        split
+    } else {
+        format!("{text} {split}")
+    }
+}
+
+pub(crate) fn tokens(text: &str) -> Vec<String> {
+    const STOP_WORDS: &[&str] = &[
+        "the",
+        "where",
+        "what",
+        "which",
+        "when",
+        "why",
+        "how",
+        "from",
+        "into",
+        "with",
+        "that",
+        "this",
+        "for",
+        "and",
+        "find",
+        "show",
+        "fix",
+        "bug",
+        "error",
+        "issue",
+        "all",
+        "every",
+        "reads",
+        "writes",
+        "checks",
+        "incl",
+        "including",
+        "through",
+        "places",
+        "place",
+        "files",
+        "lines",
+        "plan",
+        "used",
+        "using",
+        "check",
+        "write",
+        "read",
+        "get",
+        "set",
+        "update",
+        "как",
+        "где",
+        "что",
+        "при",
+        "почему",
+        "когда",
+        "или",
+        "для",
+        "найди",
+        "исправь",
+        "ошибка",
+        "ошибку",
+        "проблема",
+        "про",
+        "это",
+        "все",
+        "его",
+        "проходит",
+        "проверить",
+        "проверяется",
+        "меняется",
+        "чем",
+        "через",
+        "идёт",
+        "идет",
+        "работает",
+        "после",
+        "перед",
+        "между",
+        "цепочка",
+        "цепочку",
+        "does",
+        "work",
+        "works",
+        "flow",
+        "trace",
+        "chain",
+        "pipeline",
+        "verify",
+        "tested",
+    ];
+    let mut output = Vec::new();
+    for part in searchable(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|v| !v.is_empty())
+    {
+        let lower = part.to_lowercase();
+        if STOP_WORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        add_token(&mut output, &lower);
+    }
+    output.truncate(20);
+    output
+}
+
+fn add_token(tokens: &mut Vec<String>, token: &str) {
+    if token.chars().count() >= 2 && !tokens.iter().any(|stored| stored == token) {
+        tokens.push(token.to_owned());
+    }
+}
+
+pub(crate) fn navigation_terms(words: &[String]) -> Vec<String> {
+    if words.iter().filter(|word| !word.is_ascii()).count() * 2 <= words.len() {
+        return words.to_vec();
+    }
+    const CODE_TERMS: &[(&str, &str)] = &[
+        ("отмен", "cancel"),
+        ("брон", "book"),
+        ("ссыл", "link"),
+        ("статус", "status"),
+        ("клиент", "customer"),
+        ("сесс", "session"),
+        ("истеч", "expir"),
+        ("истёк", "expir"),
+        ("истек", "expir"),
+        ("сотруд", "staff"),
+        ("страниц", "page"),
+        ("защищ", "protect"),
+        ("актор", "actor"),
+        ("загруз", "load"),
+        ("провер", "validat"),
+        ("свеж", "fresh"),
+        ("устар", "stale"),
+        ("кэш", "cache"),
+        ("кеш", "cache"),
+        ("файл", "file"),
+        ("повтор", "repeat"),
+        ("авториз", "auth"),
+        ("токен", "token"),
+        ("оплат", "pay"),
+        ("заказ", "order"),
+        ("польз", "user"),
+        ("маршрут", "route"),
+        ("роут", "route"),
+        ("баз", "db"),
+    ];
+    let mut expanded = Vec::new();
+    for word in words {
+        if let Some((_, alias)) = CODE_TERMS
+            .iter()
+            .find(|(prefix, _)| word.starts_with(prefix))
+        {
+            add_token(&mut expanded, alias);
+        }
+    }
+    for word in words {
+        add_token(&mut expanded, word);
+    }
+    expanded
+}
+
+/// Algorithmic morphological stemmer for FTS5 prefix queries: strips standard Russian/Cyrillic
+/// inflection suffixes while preserving root stems (`бронирования` -> `бронирован`, `сотрудником` -> `сотрудник`),
+/// leaving ASCII/code identifiers intact.
+pub(crate) fn fts_stem(word: &str) -> String {
+    let has_cyrillic = word.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    if !has_cyrillic {
+        return word.to_string();
+    }
+    let char_len = word.chars().count();
+    if char_len < 4 {
+        return word.to_string();
+    }
+    const SUFFIXES: &[&str] = &[
+        "ами", "ями", "ого", "его", "ому", "ему", "иях", "иям", "ием", "ией", "ию", "ия", "ие",
+        "ий", "ом", "ем", "ам", "ям", "ах", "ях", "ой", "ей", "ую", "юю", "ов", "ев", "а", "я",
+        "у", "ю", "е", "ы", "и", "о",
+    ];
+    let min_root = if char_len == 4 { 3 } else { 4 };
+    for suf in SUFFIXES {
+        if let Some(stripped) = word.strip_suffix(suf) {
+            if stripped.chars().count() >= min_root {
+                return stripped.to_string();
+            }
+        }
+    }
+    word.to_string()
+}
+
+fn clean_semantic_query(raw: &str, words: &[String]) -> String {
+    if words.len() >= 2 {
+        words.join(" ")
+    } else {
+        raw.to_string()
+    }
+}
+
+pub(crate) fn path_in_scope(path: &str, scopes: &[String]) -> bool {
+    if scopes.is_empty() {
+        return true;
+    }
+    scopes.iter().any(|pattern| {
+        let clean = pattern
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_end_matches("/**")
+            .trim_end_matches("/*")
+            .trim_end_matches('/')
+            .to_string();
+        clean.is_empty() || path == clean || path.starts_with(&format!("{clean}/"))
+    })
+}
+
+pub(crate) fn diagnostic_terms(query: &str) -> &'static [&'static str] {
+    let query = query.to_lowercase();
+    if ["expir", "истёк", "истек", "истеч", "просроч"]
+        .iter()
+        .any(|term| query.contains(term))
+    {
+        &["expir", "ttl", "истёк", "истек", "истеч", "просроч"]
+    } else if ["stale", "freshness", "устарев", "свежест", "invalidat"]
+        .iter()
+        .any(|term| query.contains(term))
+    {
+        &["stale", "fresh", "invalidat", "устарев", "свежест"]
+    } else {
+        &[]
+    }
+}
+
+pub(crate) fn diagnostic_guard_in_text(source: &str, terms: &[&str]) -> Option<usize> {
+    if terms.is_empty() {
+        return None;
+    }
+    source.lines().position(|line| {
+        let line = line.trim().to_lowercase();
+        (line.starts_with("if ") || line.starts_with("if(") || line.starts_with("match "))
+            && terms.iter().any(|term| line.contains(term))
+    })
+}
+
+pub(crate) fn lexical_overlap(text: &str, terms: &[String]) -> usize {
+    let name_terms = searchable(text).to_lowercase();
+    terms
+        .iter()
+        .filter(|term| {
+            name_terms
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| {
+                    word.starts_with(term.as_str()) || (word.len() >= 4 && term.starts_with(word))
+                })
+        })
+        .count()
+}
+
+pub(crate) fn count_terms(text: &str, words: &[String]) -> usize {
+    let text = text.to_lowercase();
+    words
+        .iter()
+        .filter(|word| text.contains(word.as_str()))
+        .count()
+}
+
+/// 5-Signal Reciprocal Rank Fusion (RRF) Hybrid Search:
+/// 1) Indexed Exact & Prefix Symbol Match (+ inline snake_case / camelCase identifier boost)
+/// 2) AST-Aware FTS5 BM25 Search
+/// 3) Local Multilingual ONNX INT8 Embedding Similarity (`multilingual-e5-small`)
+/// 4) 1-Hop Graph Neighbor Propagation
+/// 5) Persistent Project Memory Anchor Boost
+pub(crate) fn search_hybrid(
+    db: &Connection,
+    root_opt: Option<&Path>,
+    query: &str,
+    mode: &str,
+    limit: usize,
+    scope_paths: &[String],
+    implementation_first: bool,
+) -> Result<Vec<RankedCandidate>> {
+    let normalized = query.trim().replace('\\', "/");
+    if normalized.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut words = tokens(&normalized);
+    let asks_for_tests = words.iter().any(|word| is_test_term(word));
+    let test_requested = asks_for_tests && !implementation_first;
+    if implementation_first && asks_for_tests {
+        words.retain(|word| !is_test_term(word));
+    }
+    let lexical_words = navigation_terms(&words);
+    let lower = normalized.to_lowercase();
+    let rrf_k = 30.0f64;
+
+    let mut node_cache: BTreeMap<String, Node> = BTreeMap::new();
+    let mut rrf_scores: BTreeMap<String, f64> = BTreeMap::new();
+    let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut line_hints: BTreeMap<String, u32> = BTreeMap::new();
+    let mut lexical_terms = BTreeMap::new();
+    let mut diagnostic_anchors = BTreeSet::new();
+
+    let symbol_only = mode.eq_ignore_ascii_case("symbol");
+    let semantic_only = mode.eq_ignore_ascii_case("semantic");
+
+    // --- Signal 1: Indexed Exact & Prefix Symbol / Path Lookup ---
+    if !semantic_only {
+        let prefix_pattern = format!("{}%", escape_like(&normalized));
+        let mut exact_stmt = db.prepare_cached(
+            r"SELECT data FROM nodes
+              WHERE id = ?1
+                 OR name = ?1 COLLATE NOCASE
+                 OR qualified_name = ?1 COLLATE NOCASE
+                 OR path = ?1 COLLATE NOCASE
+                 OR name LIKE ?2 ESCAPE '\'
+              ORDER BY (id = ?1) DESC,
+                       (name = ?1 COLLATE NOCASE) DESC,
+                       (qualified_name = ?1 COLLATE NOCASE) DESC,
+                       (path = ?1 COLLATE NOCASE) DESC,
+                       (kind = 'file') ASC,
+                       length(name), id
+              LIMIT ?3",
+        )?;
+        let exact_nodes = exact_stmt
+            .query_map(
+                params![normalized, prefix_pattern, limit * 2],
+                row_json::<Node>,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        for (rank, node) in exact_nodes.into_iter().enumerate() {
+            if !path_in_scope(&node.span.path, scope_paths) {
+                continue;
+            }
+            if symbol_only && matches!(node.kind.as_str(), "file" | "module") {
+                continue;
+            }
+            let is_exact = [
+                node.id.as_str(),
+                node.name.as_str(),
+                node.span.path.as_str(),
+            ]
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case(&lower));
+            let t_mult = if !is_exact
+                && !test_requested
+                && (node.kind == "test" || frameworks_like_test(&node.span.path))
+            {
+                0.35
+            } else {
+                1.0
+            };
+            let weight = if is_exact { 2.4 } else { 1.35 * t_mult };
+            *rrf_scores.entry(node.id.clone()).or_default() += weight / (rrf_k + rank as f64 + 1.0);
+            sources
+                .entry(node.id.clone())
+                .or_default()
+                .insert(if is_exact { "exact" } else { "symbol" });
+            line_hints
+                .entry(node.id.clone())
+                .or_insert(node.span.start_line);
+            node_cache.insert(node.id.clone(), node);
+        }
+
+        // Exact identifier tokens inside multi-word queries (e.g. `atlas_context`, `cancelOrderByToken`)
+        let raw_identifiers: Vec<String> = normalized
+            .split_whitespace()
+            .map(|tok| {
+                tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+                    .to_string()
+            })
+            .filter(|tok| {
+                tok.len() >= 4
+                    && (tok.contains('_')
+                        || (tok.chars().any(char::is_uppercase)
+                            && tok.chars().any(char::is_lowercase)))
+            })
+            .collect();
+        if !raw_identifiers.is_empty() {
+            let mut ident_stmt = db.prepare_cached(
+                r"SELECT data FROM nodes
+                  WHERE name = ?1 COLLATE NOCASE
+                    AND kind NOT IN ('file','module')
+                  ORDER BY (kind = 'test') ASC, length(path), start_line LIMIT 6",
+            )?;
+            for ident in raw_identifiers.iter().take(4) {
+                let rows = ident_stmt.query_map(params![ident], row_json::<Node>)?;
+                for (rank, row) in rows.enumerate() {
+                    let node = row?;
+                    if !path_in_scope(&node.span.path, scope_paths) {
+                        continue;
+                    }
+                    let t_mult = if !test_requested && is_test_node(&node) {
+                        0.30
+                    } else {
+                        1.0
+                    };
+                    *rrf_scores.entry(node.id.clone()).or_default() +=
+                        (2.85 * t_mult) / (rrf_k + rank as f64 + 1.0);
+                    sources.entry(node.id.clone()).or_default().insert("symbol");
+                    line_hints
+                        .entry(node.id.clone())
+                        .or_insert(node.span.start_line);
+                    node_cache.insert(node.id.clone(), node);
+                }
+            }
+        }
+
+        // Per-word indexed symbol lookup
+        let mut word_stmt = db.prepare_cached(
+            r"SELECT data FROM nodes
+              WHERE (name = ?1 COLLATE NOCASE OR name LIKE ?2 ESCAPE '\')
+                AND kind NOT IN ('file','module')
+              ORDER BY (name = ?1 COLLATE NOCASE) DESC, (kind = 'test') ASC, length(name), path LIMIT 10",
+        )?;
+        for word in lexical_words.iter().take(8) {
+            if word.chars().count() < 3 {
+                continue;
+            }
+            let wp = format!("{}%", escape_like(word));
+            let rows = word_stmt.query_map(params![word, wp], row_json::<Node>)?;
+            for (rank, row) in rows.enumerate() {
+                let node = row?;
+                if !path_in_scope(&node.span.path, scope_paths) {
+                    continue;
+                }
+                let t_mult = if !test_requested
+                    && (node.kind == "test" || frameworks_like_test(&node.span.path))
+                {
+                    0.28
+                } else {
+                    1.0
+                };
+                *rrf_scores.entry(node.id.clone()).or_default() +=
+                    (0.95 * t_mult) / (rrf_k + rank as f64 + 2.0);
+                sources.entry(node.id.clone()).or_default().insert("symbol");
+                line_hints
+                    .entry(node.id.clone())
+                    .or_insert(node.span.start_line);
+                node_cache.insert(node.id.clone(), node);
+            }
+        }
+    }
+
+    // --- Signal 2: AST-Aware FTS5 BM25 Search ---
+    if !semantic_only && !symbol_only && !words.is_empty() {
+        let stems: Vec<String> = lexical_words
+            .iter()
+            .filter(|w| {
+                !matches!(
+                    w.as_str(),
+                    "от" | "до" | "из" | "на" | "по" | "за" | "в" | "с"
+                )
+            })
+            .map(|w| fts_stem(w))
+            .collect();
+        let active_stems = if stems.is_empty() {
+            &lexical_words
+        } else {
+            &stems
+        };
+        let and_query = active_stems
+            .iter()
+            .take(4)
+            .map(|w| format!("\"{w}\"*"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let or_query = active_stems
+            .iter()
+            .take(10)
+            .map(|w| format!("\"{w}\"*"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+
+        let mut fts_stmt = db.prepare_cached(
+            "SELECT node_id, path, line, bm25(text_search, 0, 0, 0, 5.0, 3.0, 1.0), body
+             FROM text_search WHERE text_search MATCH ?1 ORDER BY 4 ASC LIMIT ?2",
+        )?;
+        let mut span_lookup = db.prepare_cached(
+            "SELECT data FROM nodes
+             WHERE path = ?1 AND (kind = 'file' OR (start_line <= ?2 AND end_line >= ?2))
+             ORDER BY (kind = 'file') ASC, (end_line - start_line) ASC LIMIT 1",
+        )?;
+
+        let mut fts_rows = Vec::new();
+        let diagnostic = diagnostic_terms(query);
+        if !diagnostic.is_empty() {
+            let predicate = diagnostic
+                .iter()
+                .map(|term| format!("\"{term}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let subjects = lexical_words
+                .iter()
+                .filter(|word| matches!(word.as_str(), "session" | "cache" | "token"))
+                .map(|word| format!("\"{word}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let predicate = if subjects.is_empty() {
+                predicate
+            } else {
+                format!("({predicate}) AND ({subjects})")
+            };
+            if let Ok(rows) = fts_stmt.query_map(params![predicate, limit * 3], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }) {
+                for row in rows.flatten() {
+                    fts_rows.push((row, 0.85));
+                }
+            }
+        }
+        if active_stems.len() >= 2 && active_stems.len() <= 4 {
+            if let Ok(rows) = fts_stmt.query_map(params![and_query, limit * 3], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            }) {
+                for r in rows.flatten() {
+                    fts_rows.push((r, 1.45f64));
+                }
+            }
+        }
+        if let Ok(rows) = fts_stmt.query_map(params![or_query, limit * 6], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, u32>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                fts_rows.push((r, 0.90f64));
+            }
+        }
+
+        let docs_requested = words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "readme" | "doc" | "docs" | "markdown" | "changelog" | "план" | "документация"
+            )
+        });
+
+        let mut best_fts: BTreeMap<String, (f64, u32, usize)> = BTreeMap::new();
+        for (rank, ((nid, path, start_line, _bm25, body), mult)) in fts_rows.into_iter().enumerate()
+        {
+            if !path_in_scope(&path, scope_paths) {
+                continue;
+            }
+            let (best_offset, line_matches) = body
+                .lines()
+                .enumerate()
+                .map(|(idx, line)| (idx as u32, count_terms(line, active_stems)))
+                .max_by_key(|(idx, matches)| (*matches, std::cmp::Reverse(*idx)))
+                .unwrap_or_default();
+            let guard_offset =
+                diagnostic_guard_in_text(&body, diagnostic).map(|offset| offset as u32);
+            let target_line = start_line + guard_offset.unwrap_or(best_offset);
+
+            let node_opt = if !nid.starts_with("file:") {
+                if let Some(cached) = node_cache.get(&nid) {
+                    Some(cached.clone())
+                } else {
+                    node_by_id(db, &nid)?
+                }
+            } else {
+                span_lookup
+                    .query_row(params![path, target_line], row_json::<Node>)
+                    .optional()?
+            };
+            let Some(node) = node_opt else {
+                continue;
+            };
+            let is_test = frameworks_like_test(&path);
+            let test_factor = if is_test && !test_requested {
+                0.55
+            } else if is_test && test_requested {
+                1.35
+            } else {
+                1.0
+            };
+            let doc_factor = if is_prose_or_doc_path(&path, &node.language) && !docs_requested {
+                0.22
+            } else {
+                1.0
+            };
+            let combined_hay = format!("{} {} {}", searchable(&path), node.name, body);
+            let stem_hits = count_terms(&combined_hay, active_stems);
+            let multi_stem_boost = 1.0 + (stem_hits.saturating_sub(1) as f64) * 0.65;
+            let path_overlap = count_terms(&searchable(&path), active_stems) as f64 * 0.18;
+            let diagnostic_bonus = if guard_offset.is_some() && !is_test && node.kind != "file" {
+                if !is_supporting_node(&node) {
+                    diagnostic_anchors.insert(node.id.clone());
+                }
+                0.046 + 0.012 * lexical_overlap(&node.name, &lexical_words) as f64
+            } else {
+                0.0
+            };
+            let contrib = ((mult * multi_stem_boost * test_factor * doc_factor)
+                + path_overlap * doc_factor)
+                / (rrf_k + rank as f64 + 1.0)
+                + diagnostic_bonus;
+            let line = if line_matches == 0 && guard_offset.is_none() {
+                node.span.start_line
+            } else {
+                target_line.clamp(node.span.start_line, node.span.end_line)
+            };
+            let strength = stem_hits.max(2 * usize::from(guard_offset.is_some()));
+            let best = best_fts
+                .entry(node.id.clone())
+                .or_insert((contrib, line, strength));
+            if contrib > best.0 || (contrib == best.0 && line < best.1) {
+                *best = (contrib, line, strength);
+            }
+            node_cache.insert(node.id.clone(), node);
+        }
+        for (id, (contrib, line, terms)) in best_fts {
+            *rrf_scores.entry(id.clone()).or_default() += contrib;
+            sources.entry(id.clone()).or_default().insert("bm25");
+            line_hints.insert(id.clone(), line);
+            lexical_terms.insert(id, terms);
+        }
+    }
+
+    // --- Signal 3: Bundled Local Multilingual ONNX Semantic Search ---
+    let has_non_ascii = !normalized.is_ascii();
+    let looks_like_identifier_lookup = !semantic_only
+        && !has_non_ascii
+        && !normalized.contains(char::is_whitespace)
+        && (normalized.contains('_')
+            || normalized.contains("::")
+            || normalized.contains('/')
+            || normalized.chars().all(|c| c.is_ascii_alphanumeric()));
+    let min_sem_sim = if semantic_only {
+        0.74
+    } else if looks_like_identifier_lookup {
+        0.845
+    } else if has_non_ascii {
+        0.755
+    } else {
+        0.78
+    };
+
+    if (!symbol_only || semantic_only) && (!looks_like_identifier_lookup || rrf_scores.is_empty()) {
+        let sem_q = if implementation_first && asks_for_tests {
+            words.join(" ")
+        } else {
+            clean_semantic_query(&normalized, &words)
+        };
+        if let Ok(sem_hits) = semantic::search_symbol_vectors(db, &sem_q, limit * 2 + 16) {
+            let top_sim = sem_hits.first().map_or(0.0, |(_, s)| *s);
+            let spread = if has_non_ascii { 0.075 } else { 0.06 };
+            for (rank, (nid, sim)) in sem_hits.into_iter().enumerate() {
+                if sim < min_sem_sim || sim < top_sim - spread {
+                    continue;
+                }
+                let node = if let Some(cached) = node_cache.get(&nid) {
+                    cached.clone()
+                } else {
+                    let Some(loaded) = node_by_id(db, &nid)? else {
+                        continue;
+                    };
+                    loaded
+                };
+                if !path_in_scope(&node.span.path, scope_paths) {
+                    continue;
+                }
+                let is_tiny_type =
+                    node.kind == "type" && node.span.end_line <= node.span.start_line + 1;
+                let test_pen = if !test_requested && frameworks_like_test(&node.span.path) {
+                    0.60
+                } else if is_tiny_type {
+                    0.72
+                } else {
+                    1.0
+                };
+                let base_mult = if has_non_ascii { 2.15 } else { 1.45 };
+                let sem_weight = base_mult * test_pen * ((sim - 0.70).max(0.05) * 5.5).min(1.65);
+                *rrf_scores.entry(node.id.clone()).or_default() +=
+                    sem_weight / (rrf_k + rank as f64 + 1.0);
+                sources.entry(node.id.clone()).or_default().insert("sem");
+                line_hints
+                    .entry(node.id.clone())
+                    .or_insert(node.span.start_line);
+                node_cache.insert(node.id.clone(), node);
+            }
+        }
+    }
+
+    // --- Signal 4: 1-Hop Graph Collaborator Boost ---
+    if !rrf_scores.is_empty() && !symbol_only {
+        let mut top_seeds: Vec<(String, f64)> =
+            rrf_scores.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        top_seeds.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut boosts = BTreeMap::<String, f64>::new();
+        for (seed_id, seed_score) in top_seeds.into_iter().take(5) {
+            let edges = direct_edges(
+                db,
+                &seed_id,
+                true,
+                true,
+                &["call", "route", "api_client", "dataflow", "database"],
+                None,
+                8,
+            )?;
+            for edge in edges {
+                if edge.confidence == Confidence::Inferred && edge.kind == "references" {
+                    continue;
+                }
+                let neighbor_id = if edge.source == seed_id {
+                    &edge.target
+                } else {
+                    &edge.source
+                };
+                let neighbor = if let Some(cached) = node_cache.get(neighbor_id) {
+                    cached.clone()
+                } else {
+                    let Some(loaded) = node_by_id(db, neighbor_id)? else {
+                        continue;
+                    };
+                    loaded
+                };
+                if matches!(neighbor.kind.as_str(), "file" | "module")
+                    || !path_in_scope(&neighbor.span.path, scope_paths)
+                {
+                    continue;
+                }
+                let boost = boosts.entry(neighbor.id.clone()).or_default();
+                *boost = boost.max(seed_score * 0.22);
+                sources
+                    .entry(neighbor.id.clone())
+                    .or_default()
+                    .insert("graph");
+                line_hints
+                    .entry(neighbor.id.clone())
+                    .or_insert(neighbor.span.start_line);
+                node_cache.insert(neighbor.id.clone(), neighbor);
+            }
+        }
+        for (id, boost) in boosts {
+            *rrf_scores.entry(id).or_default() += boost;
+        }
+    }
+
+    // --- Signal 5: Project Memory Anchor Boost ---
+    if let Some(root) = root_opt {
+        if let Ok(mem_hits) = memory::search_memory(root, Some(db), &normalized, &[], 4) {
+            for mh in mem_hits {
+                if mh.stale_anchors.is_empty() {
+                    for anchor in &mh.entry.anchors {
+                        if let Some(score) = rrf_scores.get_mut(&anchor.target) {
+                            *score += 0.012;
+                            sources
+                                .entry(anchor.target.clone())
+                                .or_default()
+                                .insert("mem");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Normalize top score to [0.0 .. 1.0] scale for clean display & relevance cutoff
+    if implementation_first {
+        for (id, score) in &mut rrf_scores {
+            let is_exact = sources
+                .get(id)
+                .is_some_and(|signals| signals.contains("exact"));
+            if is_exact {
+                continue;
+            }
+            if let Some(node) = node_cache.get(id) {
+                if is_supporting_node(node) {
+                    *score *= 0.30;
+                } else if matches!(node.kind.as_str(), "file" | "module") {
+                    *score *= if is_barrel_path(&node.span.path) {
+                        0.24
+                    } else {
+                        0.42
+                    };
+                } else if node.kind == "type"
+                    && node.span.end_line <= node.span.start_line.saturating_add(2)
+                {
+                    *score *= 0.58;
+                }
+            }
+        }
+    }
+    let max_raw = rrf_scores
+        .values()
+        .copied()
+        .fold(0.0f64, f64::max)
+        .max(1e-9);
+    let mut ranked: Vec<(f64, RankedCandidate)> = rrf_scores
+        .into_iter()
+        .filter_map(|(id, raw)| {
+            let node = node_cache.remove(&id)?;
+            let norm_score = (raw / max_raw).clamp(0.0, 1.0);
+            let tags: Vec<&str> = sources
+                .get(&id)
+                .map(|set| set.iter().copied().collect())
+                .unwrap_or_default();
+            let line = line_hints.get(&id).copied().unwrap_or(node.span.start_line);
+            Some((
+                norm_score,
+                RankedCandidate {
+                    node,
+                    score: norm_score,
+                    reason: tags.join("+"),
+                    evidence_line: line,
+                    lexical_terms: lexical_terms.get(&id).copied().unwrap_or(0),
+                },
+            ))
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(a.1.node.span.path.cmp(&b.1.node.span.path))
+            .then(a.1.evidence_line.cmp(&b.1.evidence_line))
+    });
+
+    // Mixed requests can keep one directly matched test without letting it displace code.
+    let verification_candidate = if implementation_first && asks_for_tests {
+        ranked
+            .iter()
+            .find(|(_, candidate)| is_test_node(&candidate.node) && has_direct_evidence(candidate))
+            .cloned()
+    } else {
+        None
+    };
+    let verification_anchor = implementation_first
+        .then(|| {
+            ranked
+                .iter()
+                .find(|(_, c)| diagnostic_anchors.contains(&c.node.id))
+                .cloned()
+        })
+        .flatten();
+    let mut filtered = budget::apply_relevance_cutoff(
+        ranked,
+        0.44,
+        2,
+        limit,
+        |c| c.node.id.as_str(),
+        |c| c.node.span.path.as_str(),
+    );
+    if let Some(guard) = verification_anchor {
+        let first_guard = filtered
+            .iter()
+            .position(|(_, c)| c.node.id == guard.1.node.id);
+        if limit >= 3 && first_guard.is_none_or(|index| index >= 3) {
+            if let Some(index) = first_guard {
+                filtered.remove(index);
+            }
+            filtered.insert(2.min(filtered.len()), guard);
+            filtered.truncate(limit);
+        }
+    }
+    if let Some(test) = verification_candidate {
+        if limit > 1
+            && !filtered
+                .iter()
+                .any(|(_, candidate)| is_test_node(&candidate.node))
+        {
+            if filtered.len() == limit {
+                filtered.pop();
+            }
+            filtered.push(test);
+        }
+    }
+    Ok(filtered.into_iter().map(|(_, c)| c).collect())
+}
+
+pub(crate) fn frameworks_like_test(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("tests/")
+        || lower.starts_with("__tests__/")
+        || lower.contains(".test.")
+        || lower.contains(".spec.")
+        || lower.contains("/tests/")
+        || lower.contains("/__tests__/")
+        || lower.ends_with("_test.py")
+        || lower.starts_with("test_")
+}
+
+pub(crate) fn is_test_term(word: &str) -> bool {
+    matches!(word, "test" | "tests" | "spec" | "specs") || word.starts_with("тест")
+}
+
+pub(crate) fn is_test_node(node: &Node) -> bool {
+    node.kind == "test" || frameworks_like_test(&node.span.path)
+}
+
+pub(crate) fn is_tooling_node(node: &Node) -> bool {
+    let path = &node.span.path;
+    let first = path.split('/').next().unwrap_or_default();
+    matches!(first, "scripts" | "benches" | "benchmarks")
+        || path.contains("/benches/")
+        || matches!(node.name.as_str(), "benchmark" | "run_benchmark")
+}
+
+pub(crate) fn is_barrel_path(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        base,
+        "index.ts"
+            | "index.tsx"
+            | "index.js"
+            | "index.jsx"
+            | "index.mjs"
+            | "mod.rs"
+            | "__init__.py"
+    )
+}
+
+pub(crate) fn is_supporting_node(node: &Node) -> bool {
+    is_test_node(node)
+        || is_tooling_node(node)
+        || is_prose_or_doc_path(&node.span.path, &node.language)
+}
+
+pub(crate) fn has_direct_evidence(candidate: &RankedCandidate) -> bool {
+    let mut signals = candidate.reason.split('+');
+    signals.any(|signal| matches!(signal, "exact" | "exact_symbol" | "symbol"))
+        || candidate.lexical_terms >= 2
+        || (candidate.lexical_terms == 1 && candidate.reason.contains("sem"))
+}
+
+pub(crate) fn asks_for_implementation(query: &str) -> bool {
+    let words = tokens(query);
+    !words.first().is_some_and(|word| is_test_term(word))
+        && !words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "benchmark"
+                    | "benchmarks"
+                    | "bench"
+                    | "eval"
+                    | "script"
+                    | "scripts"
+                    | "readme"
+                    | "doc"
+                    | "docs"
+                    | "markdown"
+                    | "changelog"
+                    | "документация"
+            ) || word.starts_with("бенчмарк")
+                || word.starts_with("скрипт")
+        })
+}
+
+pub(crate) fn asks_for_edit(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    const EDIT_MARKERS: &[&str] = &[
+        "refactor",
+        "rename",
+        "add field",
+        "add param",
+        "add argument",
+        "change signature",
+        "update signature",
+        "remove ",
+        "delete ",
+        "modify ",
+        "implement ",
+        "рефактор",
+        "переимен",
+        "добавь",
+        "добавить",
+        "поменяй",
+        "измени",
+        "изменить",
+        "удали",
+        "удалить",
+        "сигнатур",
+    ];
+    EDIT_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+pub(crate) fn is_prose_or_doc_path(path: &str, language: &str) -> bool {
+    if matches!(language, "Markdown" | "Text") {
+        return true;
+    }
+    let lower = path.to_lowercase();
+    lower.starts_with("docs/")
+        || lower.starts_with("doc/")
+        || lower.ends_with(".md")
+        || lower.ends_with(".txt")
+        || lower.contains("/архив/")
+}
+
+pub(crate) fn has_flow_markers(query: &str) -> bool {
+    let l = query.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "как проходит",
+        "цепоч",
+        "от роут",
+        "от http",
+        "до баз",
+        "до бд",
+        "путь запрос",
+        "где проверяется",
+        "сквозн",
+        "вебхук",
+        "обработк",
+        "how does",
+        "from route",
+        "to db",
+        "to database",
+        "end-to-end",
+        "lifecycle",
+        "pipeline",
+        "flow",
+        "trace",
+    ];
+    MARKERS.iter().any(|m| l.contains(m))
+}

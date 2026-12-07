@@ -1,5 +1,21 @@
 # Верификация CodeAtlas (AI Context OS)
 
+## Релиз 0.4.0 — Первоходовые доказательства `[proof]`, кратчайший путь `A ↔ B`, топология хабов и расширенный статический резолвер
+
+1. **Блок микро-доказательств `[proof]`, AST-выравнивание `[read]` и режим `Edit / Impact` ([chain.rs](crates/core/src/query/chain.rs), [mod.rs](crates/core/src/query/mod.rs)):**
+   - В `L2` добавлена секция `[proof]` из 2–4 очищенных однострочных доказательств из исходников (ключевой `if`-гард, вызов, мутация БД `tx.booking.updateMany(...)` и `assert`/`expect` из теста).
+   - Окна `[read]` для средних функций (`25..=45` строк, например `loadActor` `11-53` в `saas-booking-monolith`) автоматически привязываются к реальным AST-границам функции `start_line..=end_line`, убирая лишний ход модели на дочитывание обрезанного хвоста. Также добавлены окна для конечных вызываемых функций цепочки (`is_stale`).
+   - При запросах на правку/рефакторинг (`Edit / Impact`) к целевому символу автоматически добавляются метка `hub:N` и прямые точки вызова `<- impact` (например, все 3 caller-а `applyStatusChange`).
+2. **Взвешенный кратчайший путь `A ↔ B` и архитектурная топология `[subsystems]` / `[hubs]` ([topology.rs](crates/core/src/query/topology.rs), [mcp.rs](apps/cli/src/mcp.rs)):**
+   - Двунаправленный/взвешенный поиск пути (Dijkstra) соединяет два полюса внутри `atlas_context` и доступен через опциональный параметр `to` (`mode = "path"`) в существующем `atlas_inspect` (сохранены строго **7 MCP-инструментов**).
+   - Уровень `L0` вместо алфавитного списка папок строит карту подсистем со связями `[subsystems]` и центральных узлов `[hubs]` (God Nodes по числу уникальных production-вызовов).
+3. **Расширение статического анализатора (`ANALYZER_VERSION = 2` в `crates/engine`):**
+   - Межкрейтовые вызовы Rust через `::` (`Cargo.toml` `[package] name -> src/lib.rs`) и реэкспорты `pub use` / `pub mod` (в самом `CodeAtlas` число разрешённых рёбер выросло до `1 899`, связав `apps/cli/src/mcp.rs:atlas_context → crates/core:build_context_pack` и тесты `incremental.rs`).
+   - Фронтенд API-обёртки (`apiPost('/api/...')`) и шаблонные URL (`` `/api/orders/${action}` `` → `route.ts`), кастомные `compilerOptions.paths` из `tsconfig.json` (с поддержкой JSONC) и вызовы методов на типизированных параметрах/переменных (`svc: BookingService` → `BookingService.method`, в `saas-booking-monolith` число рёбер выросло с `59 815` до `62 184`).
+4. **Модульная декомпозиция ядра запросов:** монолит `query.rs` разделён на `crates/core/src/query/{mod.rs, search.rs, chain.rs, topology.rs, pack_session.rs}` без изменения публичного контракта `atlas_core`.
+
+Проверены `cargo fmt --all -- --check`, **18 автотестов Rust workspace** (включая `v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_receivers` и `v040_proofs_ast_aligned_reads_hubs_edit_impact_and_shortest_path`), `tsc --noEmit`, протокольный MCP smoke всех 7 инструментов и детерминированный реплей с инкрементальным автоапгрейдом на снимках `CodeAtlas` и `saas-booking-monolith`.
+
 ## Исправление 0.3.5
 
 Устранены четыре дефекта выбора якоря, теста, фокуса и размера инсталлятора, выявленные по итогам прогонов `0.3.4`:

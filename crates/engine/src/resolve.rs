@@ -11,6 +11,10 @@ struct Lookup<'a> {
     routes: Vec<&'a Node>,
     /// Barrel re-exports: `barrel_file -> Vec<(target_file, original_name, exported_alias)>`
     reexports: BTreeMap<String, Vec<(String, String, String)>>,
+    /// Cargo workspace crates: `crate_ident -> crate_entry_file` (e.g. `atlas_core -> crates/core/src/lib.rs`)
+    rust_crates: BTreeMap<String, String>,
+    /// TypeScript/JS path aliases: `(config_dir, alias_prefix, target_prefix)`
+    ts_paths: Vec<(String, String, String)>,
 }
 
 pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>) {
@@ -22,9 +26,45 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
         resources: BTreeMap::new(),
         routes: Vec::new(),
         reexports: BTreeMap::new(),
+        rust_crates: BTreeMap::new(),
+        ts_paths: Vec::new(),
     };
     for (path, analysis) in files {
         lookup.by_stem.entry(stem(path)).or_default().push(path);
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        if let Some(file_node) = analysis.nodes.first() {
+            if let Some(crate_ident) = file_node.metadata.get("rust_crate") {
+                for entry_rel in ["src/lib.rs", "src/main.rs", "lib.rs", "main.rs"] {
+                    let candidate = if dir.is_empty() {
+                        entry_rel.to_string()
+                    } else {
+                        format!("{dir}/{entry_rel}")
+                    };
+                    if files.contains_key(&candidate) {
+                        lookup.rust_crates.insert(crate_ident.clone(), candidate);
+                        break;
+                    }
+                }
+            }
+            if let Some(raw_paths) = file_node.metadata.get("ts_paths") {
+                for pair in raw_paths.split(';') {
+                    if let Some((alias, target)) = pair.split_once("=>") {
+                        let resolved_target = if dir.is_empty() {
+                            target.to_string()
+                        } else if target.is_empty() {
+                            format!("{dir}/")
+                        } else {
+                            format!("{dir}/{target}")
+                        };
+                        lookup.ts_paths.push((
+                            dir.to_string(),
+                            alias.to_string(),
+                            normalize_logical_path(&resolved_target),
+                        ));
+                    }
+                }
+            }
+        }
         for node in &analysis.nodes {
             lookup.nodes.insert(&node.id, node);
             if node.kind != "file" {
@@ -114,13 +154,38 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
                             "Static module or resource path",
                         )
                     }),
-                KIND_API_CLIENT => lookup.api(&reference.query).map(|node| {
-                    (
-                        node.id.clone(),
-                        Confidence::Inferred,
-                        "Literal API endpoint matches one indexed handler",
-                    )
-                }),
+                KIND_API_CLIENT => {
+                    let api_nodes = lookup.api_targets(&reference.query);
+                    if !api_nodes.is_empty() {
+                        for node in api_nodes {
+                            edges.push(edge(
+                                reference,
+                                node.id.clone(),
+                                KIND_API_CLIENT,
+                                Confidence::Inferred,
+                                "API endpoint or template matches indexed route handler",
+                            ));
+                        }
+                        continue;
+                    }
+                    None
+                }
+                "typed_call" => {
+                    if let Some(target_node) =
+                        lookup.typed_method(path, &reference.query, &imported)
+                    {
+                        if target_node.id != reference.source {
+                            edges.push(edge(
+                                reference,
+                                target_node.id.clone(),
+                                KIND_CALL,
+                                Confidence::Inferred,
+                                "Method call on typed receiver",
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 KIND_DATABASE | KIND_DATAFLOW => unique(
                     lookup
                         .by_name
@@ -239,6 +304,33 @@ impl<'a> Lookup<'a> {
             }
         };
         let mut candidates = Vec::new();
+        let mut matched_ts_alias = false;
+        if matches!(language, "JavaScript" | "TypeScript" | "TSX") {
+            // Match most specific tsconfig directory first
+            let mut best_aliases: Vec<&(String, String, String)> = self
+                .ts_paths
+                .iter()
+                .filter(|(cfg_dir, alias, _)| {
+                    (cfg_dir.is_empty()
+                        || path == cfg_dir.as_str()
+                        || path.starts_with(&format!("{cfg_dir}/")))
+                        && raw.starts_with(alias.as_str())
+                })
+                .collect();
+            best_aliases.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(b.1.len().cmp(&a.1.len())));
+            for (_, alias, target_base) in best_aliases {
+                if let Some(rest) = raw.strip_prefix(alias.as_str()) {
+                    let rest = rest.trim_start_matches('/');
+                    let joined = if rest.is_empty() {
+                        target_base.clone()
+                    } else {
+                        normalize_logical_path(&format!("{target_base}/{rest}"))
+                    };
+                    candidates.push(joined);
+                    matched_ts_alias = true;
+                }
+            }
+        }
         if let Some(resource) = raw.strip_prefix("res://") {
             let mut base = parent;
             loop {
@@ -249,6 +341,8 @@ impl<'a> Lookup<'a> {
                 }
                 base = base.rsplit_once('/').map_or("", |(dir, _)| dir);
             }
+        } else if matched_ts_alias {
+            // Already pushed tsconfig path candidates
         } else if let Some(rest) = raw.strip_prefix("@/").or_else(|| raw.strip_prefix("~/")) {
             candidates.extend([format!("src/{rest}"), rest.to_owned()]);
         } else if language == "Python" && raw.starts_with('.') {
@@ -265,15 +359,37 @@ impl<'a> Lookup<'a> {
                 raw.trim_start_matches('/').to_owned(),
                 format!("public{raw}"),
             ]);
-        } else if language == "Rust" && raw.contains("::") {
-            let converted = raw
-                .trim_start_matches("crate::")
-                .trim_start_matches("self::")
-                .replace("::", "/");
-            let module = converted
-                .rsplit_once('/')
-                .map_or(converted.as_str(), |(module, _)| module);
-            candidates.extend([format!("src/{module}"), relative(parent, module)]);
+        } else if language == "Rust" {
+            let crate_src = self.rust_crate_src_dir(path);
+            if let Some(rest) = raw.strip_prefix("crate::") {
+                let sub = rest.replace("::", "/");
+                candidates.push(relative(&crate_src, &sub));
+            } else if let Some(rest) = raw.strip_prefix("super::") {
+                let up = parent.rsplit_once('/').map_or("", |(d, _)| d);
+                let sub = rest.replace("::", "/");
+                candidates.push(relative(up, &sub));
+            } else if let Some(rest) = raw.strip_prefix("self::") {
+                let sub = rest.replace("::", "/");
+                candidates.push(relative(parent, &sub));
+            } else {
+                let first_seg = raw.split("::").next().unwrap_or(&raw);
+                if let Some(entry_file) = self.rust_crates.get(first_seg) {
+                    if raw == first_seg {
+                        candidates.push(entry_file.clone());
+                    } else if let Some((_, rest)) = raw.split_once("::") {
+                        let ext_src = entry_file.rsplit_once('/').map_or("", |(d, _)| d);
+                        candidates.push(relative(ext_src, &rest.replace("::", "/")));
+                        candidates.push(entry_file.clone());
+                    }
+                }
+                let sub = raw.replace("::", "/");
+                candidates.push(relative(parent, &sub));
+                let stem_name = stem(path);
+                if !matches!(stem_name, "lib" | "main" | "mod") {
+                    candidates.push(relative(&relative(parent, stem_name), &sub));
+                }
+                candidates.push(relative(&crate_src, &sub));
+            }
         } else if matches!(language, "Python" | "Java" | "Kotlin" | "C#" | "Lua")
             && !raw.contains('/')
             && raw.contains('.')
@@ -408,15 +524,35 @@ impl<'a> Lookup<'a> {
             }
             return unique(matches);
         }
+        if !prefix.is_empty() {
+            let root_seg = prefix.split('.').next().unwrap_or(prefix);
+            if let Some(crate_entry) = self.rust_crates.get(root_seg) {
+                let target_file = if prefix.contains('.') {
+                    let sub = prefix
+                        .strip_prefix(root_seg)
+                        .unwrap_or("")
+                        .trim_start_matches('.');
+                    self.module(crate_entry, &sub.replace('.', "::"), "Rust")
+                        .unwrap_or_else(|| crate_entry.clone())
+                } else {
+                    crate_entry.clone()
+                };
+                let found =
+                    self.find_in_module_or_reexports(&target_file, tail, tail, false, kind, 0);
+                if let Some(hit) = unique(found) {
+                    return Some(hit);
+                }
+            }
+        }
         if prefix.is_empty() && !imported.is_empty() {
-            return unique(candidates.filter(|node| {
-                node.name == tail
-                    && imported.contains(&node.span.path)
-                    && !node
-                        .metadata
-                        .get("qualified_name")
-                        .is_some_and(|name| name.contains('.'))
-            }));
+            let mut matches = Vec::new();
+            for imp_file in imported {
+                matches
+                    .extend(self.find_in_module_or_reexports(imp_file, tail, tail, false, kind, 0));
+            }
+            if let Some(hit) = unique(matches) {
+                return Some(hit);
+            }
         }
         if !prefix.is_empty() && matches!(kind, "references" | "entry_point") {
             return unique(candidates.filter(|node| {
@@ -432,7 +568,71 @@ impl<'a> Lookup<'a> {
         None
     }
 
-    fn api(&self, query: &str) -> Option<&'a Node> {
+    fn rust_crate_src_dir(&self, path: &str) -> String {
+        let mut dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        loop {
+            for marker in ["lib.rs", "main.rs"] {
+                let check = if dir.is_empty() {
+                    marker.to_string()
+                } else {
+                    format!("{dir}/{marker}")
+                };
+                if self.files.contains_key(&check) {
+                    return dir.to_string();
+                }
+            }
+            if dir.is_empty() {
+                break;
+            }
+            dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+        }
+        "src".to_string()
+    }
+
+    fn typed_method(
+        &self,
+        path: &str,
+        query: &str,
+        imported: &BTreeSet<String>,
+    ) -> Option<&'a Node> {
+        let (type_name, method_name) = query.split_once('.')?;
+        let suffix = format!(".{method_name}");
+        let expected_qual = format!("{type_name}.{method_name}");
+        let matches: Vec<&'a Node> = self
+            .by_name
+            .get(&method_name.to_lowercase())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|node| {
+                node.name == method_name
+                    && matches!(node.kind.as_str(), "method" | "function")
+                    && node.metadata.get("qualified_name").is_some_and(|q| {
+                        q == &expected_qual
+                            || q.ends_with(&format!(".{expected_qual}"))
+                            || (q.contains(type_name) && q.ends_with(&suffix))
+                    })
+            })
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        // Prefer same file -> imported files -> unique repo-wide match
+        if let Some(local) = unique(matches.iter().copied().filter(|n| n.span.path == path)) {
+            return Some(local);
+        }
+        if let Some(imp) = unique(
+            matches
+                .iter()
+                .copied()
+                .filter(|n| imported.contains(&n.span.path)),
+        ) {
+            return Some(imp);
+        }
+        unique(matches)
+    }
+
+    fn api_targets(&self, query: &str) -> Vec<&'a Node> {
         if let Some(command) = query.strip_prefix("tauri:") {
             return unique(
                 self.by_name
@@ -441,13 +641,16 @@ impl<'a> Lookup<'a> {
                     .flatten()
                     .copied()
                     .filter(|node| node.metadata.contains_key("tauri_command")),
-            );
+            )
+            .into_iter()
+            .collect();
         }
         let (method, path) = query.split_once(' ').unwrap_or(("ANY", query));
         let path = path.split(['?', '#']).next().unwrap_or(path);
         if !path.starts_with('/') {
-            return None;
+            return Vec::new();
         }
+        let has_client_param = path.contains("{param}");
         let routes = self
             .routes
             .iter()
@@ -473,9 +676,12 @@ impl<'a> Lookup<'a> {
                 .copied()
                 .filter(|node| node.metadata.get("route_path").is_some_and(|p| p == path)),
         ) {
-            return Some(exact);
+            return vec![exact];
         }
-        unique(routes)
+        if has_client_param && routes.len() <= 4 {
+            return routes;
+        }
+        unique(routes).into_iter().collect()
     }
 
     fn find_in_module_or_reexports(
@@ -557,9 +763,11 @@ fn route_matches(pattern: &str, path: &str) -> bool {
         let Some(segment) = actual.next() else {
             return false;
         };
+        let pattern_is_param =
+            part.starts_with('[') || part.starts_with(':') || part.starts_with('{');
+        let client_is_param = segment == "{param}";
         if part != segment
-            && !((part.starts_with('[') || part.starts_with(':') || part.starts_with('{'))
-                && !segment.is_empty())
+            && !((pattern_is_param || client_is_param) && !segment.is_empty() && !part.is_empty())
         {
             return false;
         }

@@ -349,7 +349,13 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let upgrade_analysis =
         previous.revision > 0 && previous.analyzer_version < atlas_engine::ANALYZER_VERSION;
     let needs_analysis = |path: &str| {
-        force_rebuild || (upgrade_analysis && atlas_engine::uses_prisma_analysis(path))
+        force_rebuild
+            || (upgrade_analysis
+                && if previous.analyzer_version == 0 {
+                    atlas_engine::uses_prisma_analysis(path)
+                } else {
+                    atlas_engine::uses_v2_analysis(path)
+                })
     };
     let old = previous_files(&txn)?;
     let now_sec = now();

@@ -9,10 +9,21 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tree_sitter::{Language, Parser};
 
-pub const ANALYZER_VERSION: u32 = 1;
+pub const ANALYZER_VERSION: u32 = 2;
 
 pub fn uses_prisma_analysis(path: &str) -> bool {
     matches!(language(path).0, "JavaScript" | "TypeScript" | "TSX")
+}
+
+pub fn uses_v2_analysis(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    matches!(
+        base,
+        "Cargo.toml" | "tsconfig.json" | "tsconfig.base.json" | "jsconfig.json"
+    ) || matches!(
+        language(path).0,
+        "Rust" | "JavaScript" | "TypeScript" | "TSX" | "Python" | "C#" | "Java" | "Kotlin"
+    )
 }
 
 pub fn analyze(path: &str, source: &str) -> Analysis {

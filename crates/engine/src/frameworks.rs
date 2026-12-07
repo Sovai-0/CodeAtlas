@@ -92,10 +92,18 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
     }
     if matches!(
         basename,
-        "package.json" | "fabric.mod.json" | "tauri.conf.json"
+        "package.json"
+            | "fabric.mod.json"
+            | "tauri.conf.json"
+            | "tsconfig.json"
+            | "tsconfig.base.json"
+            | "jsconfig.json"
     ) || path.ends_with(".asmdef")
     {
         json_facts(builder, source, &path);
+    }
+    if basename == "Cargo.toml" {
+        cargo_package_facts(builder, source);
     }
     if basename == "Cargo.toml"
         || basename == "pyproject.toml"
@@ -325,10 +333,125 @@ fn next_routes(builder: &mut AnalysisBuilder, path: &str) {
     }
 }
 
+fn strip_jsonc(source: &str) -> String {
+    let stripped = scan_source(source, CommentSyntax::SlashAndBlock)
+        .into_iter()
+        .map(|row| row.code)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = String::with_capacity(stripped.len());
+    let mut chars = stripped.chars().peekable();
+    let mut in_str = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if in_str {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let mut look = chars.clone();
+            while look.peek().is_some_and(|c| c.is_whitespace()) {
+                look.next();
+            }
+            if matches!(look.peek(), Some('}' | ']')) {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn cargo_package_facts(builder: &mut AnalysisBuilder, source: &str) {
+    let mut in_package = false;
+    for line in source.lines() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        if code.starts_with('[') {
+            in_package = code == "[package]";
+            continue;
+        }
+        if in_package {
+            if let Some((k, v)) = code.split_once('=') {
+                if k.trim() == "name" {
+                    let pkg = v.trim().trim_matches(['"', '\'']).replace('-', "_");
+                    if !pkg.is_empty() {
+                        builder.set_file_metadata("rust_crate", pkg);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn json_facts(builder: &mut AnalysisBuilder, source: &str, path: &str) {
-    let Ok(data) = serde_json::from_str::<serde_json::Value>(source) else {
-        return;
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    let data = match serde_json::from_str::<serde_json::Value>(source).or_else(|_| {
+        if matches!(
+            basename,
+            "tsconfig.json" | "tsconfig.base.json" | "jsconfig.json"
+        ) {
+            serde_json::from_str::<serde_json::Value>(&strip_jsonc(source))
+        } else {
+            Err(serde_json::Error::io(std::io::Error::other("not jsonc")))
+        }
+    }) {
+        Ok(val) => val,
+        Err(_) => return,
     };
+    if let Some(compiler) = data.get("compilerOptions").and_then(|c| c.as_object()) {
+        let base_url = compiler
+            .get("baseUrl")
+            .and_then(|b| b.as_str())
+            .unwrap_or(".")
+            .trim()
+            .trim_matches('/')
+            .trim_start_matches("./");
+        if let Some(paths) = compiler.get("paths").and_then(|p| p.as_object()) {
+            let mut pairs = Vec::new();
+            for (alias, targets) in paths {
+                let Some(first_target) = targets
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let clean_alias = alias.trim().trim_end_matches('*');
+                let clean_target = first_target
+                    .trim()
+                    .trim_start_matches("./")
+                    .trim_end_matches('*');
+                let full_target = if base_url.is_empty() || base_url == "." {
+                    clean_target.to_string()
+                } else if clean_target.is_empty() {
+                    format!("{base_url}/")
+                } else {
+                    format!("{base_url}/{clean_target}")
+                };
+                if !clean_alias.is_empty() && !clean_alias.contains([';', '=']) {
+                    pairs.push(format!("{clean_alias}=>{full_target}"));
+                }
+            }
+            if !pairs.is_empty() {
+                builder.set_file_metadata("ts_paths", pairs.join(";"));
+            }
+        } else if !base_url.is_empty() && base_url != "." {
+            builder.set_file_metadata("ts_base_url", base_url);
+        }
+    }
     for section in [
         "dependencies",
         "devDependencies",

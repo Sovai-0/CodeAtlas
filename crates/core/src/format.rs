@@ -4,7 +4,7 @@ use crate::{
     flow::FlowSlice,
     handoff::{FileLock, HandoffTask},
     memory::{Conventions, MemoryEntry, MemoryHit},
-    query::{ContextPack, Hit},
+    query::{ContextPack, Hit, ShortestPath},
 };
 use atlas_contract::{Confidence, Graph};
 use std::collections::BTreeMap;
@@ -106,7 +106,12 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         if !langs.is_empty() {
             out.push_str(&format!("[stack] {}\n", langs.join(", ")));
         }
-        if !pack.modules.is_empty() {
+        if !pack.subsystems.is_empty() {
+            out.push_str("[subsystems]\n");
+            for sub in pack.subsystems.iter().take(10) {
+                out.push_str(&format!("- {sub}\n"));
+            }
+        } else if !pack.modules.is_empty() {
             out.push_str(&format!(
                 "[modules] {}\n",
                 pack.modules
@@ -116,6 +121,12 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
+        }
+        if !pack.hubs.is_empty() {
+            out.push_str("[hubs]\n");
+            for hub in pack.hubs.iter().take(6) {
+                out.push_str(&format!("- {hub}\n"));
+            }
         }
         if !pack.entry_points.is_empty() {
             out.push_str("[entry_points]\n");
@@ -190,6 +201,21 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         }
     }
 
+    if !pack.proofs.is_empty() {
+        out.push_str("[proof]\n");
+        for raw_proof in &pack.proofs {
+            let mut rendered = raw_proof.clone();
+            for (path, alias) in &file_aliases {
+                let needle = format!("{path}:");
+                if rendered.contains(&needle) {
+                    rendered = rendered.replace(&needle, &format!("{alias}:"));
+                }
+            }
+            out.push_str(&rendered);
+            out.push('\n');
+        }
+    }
+
     if !pack.read_spans.is_empty() {
         out.push_str("[read]");
         for span in &pack.read_spans {
@@ -243,8 +269,11 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         } else {
             ""
         };
+        let hub_tag = item
+            .hub_callers
+            .map_or_else(String::new, |n| format!(" hub:{n}"));
         out.push_str(&format!(
-            "{sym_alias} {f_alias}:{}-{} {kind_prefix}{sig} [{:.2} {}{upd}]\n",
+            "{sym_alias} {f_alias}:{}-{} {kind_prefix}{sig} [{:.2} {}{hub_tag}{upd}]\n",
             item.node.span.start_line, item.node.span.end_line, item.score, item.match_source
         ));
         if !pack.omit_docs {
@@ -615,5 +644,51 @@ pub fn render_handoff_acf(
     }
     out.push_str("--- context ---\n");
     out.push_str(&task.compiled_context);
+    out
+}
+
+pub fn render_path_acf(
+    revision: u64,
+    from: &str,
+    to: &str,
+    path_opt: Option<&ShortestPath>,
+) -> String {
+    let Some(path) = path_opt else {
+        return format!(
+            "@atlas rev={revision} mode=path from={from} to={to} found=0\n[path] No structural path found within hop limit.\n"
+        );
+    };
+    let mut out = format!(
+        "@atlas rev={revision} mode=path from={} to={} hops={} cost={}\n",
+        path.from.name,
+        path.to.name,
+        path.hops.len(),
+        path.total_cost
+    );
+    if path.hops.is_empty() {
+        out.push_str(&format!(
+            "[same] {}:{}-{} {}\n",
+            path.from.span.path, path.from.span.start_line, path.from.span.end_line, path.from.name
+        ));
+        return out;
+    }
+    out.push_str("[path]\n");
+    for (idx, hop) in path.hops.iter().enumerate() {
+        out.push_str(&format!(
+            "{}. {}:{} {} {} [{}|{}] {}:{} {} (at {}:{})\n",
+            idx + 1,
+            hop.from.span.path,
+            hop.from.span.start_line,
+            hop.from.name,
+            hop.direction,
+            hop.edge_kind,
+            conf_tag(hop.confidence),
+            hop.to.span.path,
+            hop.to.span.start_line,
+            hop.to.name,
+            hop.evidence_path,
+            hop.evidence_line
+        ));
+    }
     out
 }

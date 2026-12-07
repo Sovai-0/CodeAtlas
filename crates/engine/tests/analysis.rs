@@ -208,3 +208,56 @@ fn malformed_source_keeps_file_and_available_definitions() {
     assert!(!result.diagnostics.is_empty());
     assert!(result.nodes.iter().any(|node| node.name == "good"));
 }
+
+#[test]
+fn v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_receivers() {
+    let files = project(&[
+        // 1. Rust Cargo workspace with cross-crate `::` call & `pub use` re-export
+        ("crates/core/Cargo.toml", "[package]\nname = \"atlas-core\"\nversion = \"0.4.0\"\n"),
+        ("crates/core/src/lib.rs", "pub mod query;\npub use crate::query::{build_context_pack};\n"),
+        ("crates/core/src/query.rs", "pub fn build_context_pack() -> bool { true }\n"),
+        ("apps/cli/src/mcp.rs", "pub fn run_mcp() -> bool {\n    atlas_core::build_context_pack()\n}\n"),
+        // 2. tsconfig.json with JSONC comments, trailing comma, custom alias `@booking/*`,
+        //    typed receiver `svc: BookingService`, and frontend API wrapper + template URL
+        ("tsconfig.json", "{\n  // comment\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"@booking/*\": [\"packages/booking/src/*\",],\n    },\n  }\n}\n"),
+        ("packages/booking/src/service.ts", "export class BookingService {\n  cancelNow(token: string) { return token; }\n}\n"),
+        ("src/app/api/orders/cancel/route.ts", "import { BookingService } from '@booking/service';\nexport async function POST(svc: BookingService) {\n  return svc.cancelNow('tok');\n}\n"),
+        ("src/components/api.ts", "export function apiPost(url: string) { return fetch(url); }\n"),
+        ("src/components/my-booking.tsx", "import { apiPost } from './api';\nexport function sendCancel(action: string) {\n  apiPost('/api/orders/cancel');\n  return fetch(`/api/orders/${action}`, { method: 'POST' });\n}\n"),
+    ]);
+    let (edges, _) = resolve(&files);
+
+    // Rust cross-crate `atlas_core::build_context_pack()` -> `crates/core/src/query.rs:build_context_pack`
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "apps/cli/src/mcp.rs"
+            && e.target.contains("crates/core/src/query.rs")
+            && e.target.ends_with("build_context_pack")),
+        "Missing Rust cross-crate call edge: {edges:?}"
+    );
+
+    // tsconfig `@booking/service` + typed parameter `svc: BookingService` -> `BookingService.cancelNow`
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "src/app/api/orders/cancel/route.ts"
+            && e.target.contains("packages/booking/src/service.ts")
+            && e.target.ends_with("BookingService.cancelNow")
+            && e.confidence == Confidence::Inferred),
+        "Missing typed receiver method edge: {edges:?}"
+    );
+
+    // Frontend wrapper `apiPost('/api/orders/cancel')` AND template URL -> `route.ts`
+    let ui_api_edges: Vec<_> = edges
+        .iter()
+        .filter(|e| {
+            e.kind == "api_client"
+                && e.evidence.path == "src/components/my-booking.tsx"
+                && e.target
+                    .contains("src/app/api/orders/cancel/route.ts")
+        })
+        .collect();
+    assert!(
+        ui_api_edges.len() >= 2,
+        "Expected both wrapper and template API client edges from UI to route.ts, got: {ui_api_edges:?}"
+    );
+}

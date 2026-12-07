@@ -49,9 +49,11 @@ struct ContextArgs {
 struct InspectArgs {
     /// Stable node ID, symbol name, route, or project-relative file path.
     target: String,
+    /// Optional destination symbol/file to compute the shortest structural path (`target` -> `to`).
+    to: Option<String>,
     /// Absolute workspace root (only needed if the server has no workspace yet).
     project: Option<String>,
-    /// Mode: "impact" (default), "flow", "symbol", "callers", "callees", "deps", "tests", or "module".
+    /// Mode: "impact" (default), "flow", "path" (requires `to`), "symbol", "callers", "callees", "deps", "tests", or "module".
     mode: Option<String>,
     depth: Option<usize>,
     limit: Option<usize>,
@@ -339,7 +341,7 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Inspect a symbol, file, route, or module: trace feature execution flow (mode='flow'), change impact ('impact'), definition ('symbol'), callers, callees, deps, or tests"
+        description = "Inspect a symbol, file, route, or module: trace feature execution flow (mode='flow'), shortest path between two symbols (mode='path' with `to`), change impact ('impact'), definition ('symbol'), callers, callees, deps, or tests"
     )]
     async fn atlas_inspect(
         &self,
@@ -350,10 +352,39 @@ impl Atlas {
         let mode = args
             .mode
             .as_deref()
-            .unwrap_or("impact")
+            .unwrap_or(if args.to.is_some() { "path" } else { "impact" })
             .trim()
             .to_ascii_lowercase();
         let json_out = wants_json(args.format.as_deref());
+
+        if mode == "path" || args.to.is_some() {
+            let dest = args
+                .to
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ErrorData::invalid_params(
+                        "mode='path' requires destination parameter `to`",
+                        None,
+                    )
+                })?;
+            let (rev, path_opt) =
+                atlas_core::inspect_path(&root, &args.target, dest, args.depth.unwrap_or(6))
+                    .map_err(err_data)?;
+            if json_out {
+                return text_ok(
+                    serde_json::to_string(&json!({"revision": rev, "path": path_opt}))
+                        .map_err(err_data)?,
+                );
+            }
+            return text_ok(format::render_path_acf(
+                rev,
+                &args.target,
+                dest,
+                path_opt.as_ref(),
+            ));
+        }
 
         match mode.as_str() {
             "symbol" | "def" => {
