@@ -3,7 +3,7 @@ use crate::model::{
     KIND_IMPORT, KIND_INHERITS, KIND_REFERENCES,
 };
 use atlas_contract::DataOperation;
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use tree_sitter::Node;
 
 #[derive(Clone)]
@@ -11,7 +11,7 @@ struct Scope {
     id: String,
     name: String,
     kind: &'static str,
-    typed_vars: BTreeMap<String, String>,
+    typed_vars: Rc<RefCell<BTreeMap<String, String>>>,
 }
 
 pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
@@ -31,19 +31,39 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
                 | "string"
                 | "string_literal"
                 | "raw_string_literal"
+                | "interpreted_string_literal"
         ) {
             continue;
         }
+        if node.kind() == "package_clause" && builder.language() == "Go" {
+            if let Some(pkg) = node.named_child(0).map(|c| text(c, source).trim()) {
+                if !pkg.is_empty() {
+                    builder.set_file_metadata("go_package", pkg);
+                }
+            }
+        }
         record_import(builder, node, source, &file);
         if let Some((kind, name)) = declaration(node, source, parent.as_ref()) {
-            let qualified = parent.as_ref().map_or_else(
-                || name.to_owned(),
-                |scope| format!("{}.{}", scope.name, name),
-            );
+            let go_recv = if builder.language() == "Go" && node.kind() == "method_declaration" {
+                go_receiver_info(node, source)
+            } else {
+                None
+            };
+            let qualified = if let Some((_, ref recv_ty)) = go_recv {
+                format!("{recv_ty}.{name}")
+            } else {
+                parent.as_ref().map_or_else(
+                    || name.to_owned(),
+                    |scope| format!("{}.{}", scope.name, name),
+                )
+            };
             let mut metadata = BTreeMap::new();
             if exported
                 || text(node, source).starts_with("pub ")
                 || text(node, source).starts_with("public ")
+                || (builder.language() == "Go"
+                    && parent.is_none()
+                    && name.starts_with(char::is_uppercase))
             {
                 metadata.insert("exported".into(), "true".into());
             }
@@ -87,24 +107,42 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
             record_bases(builder, node, source, &id);
             if matches!(
                 name,
-                "main" | "_start" | "_ready" | "onCreate" | "Awake" | "Start"
+                "main"
+                    | "_start"
+                    | "_ready"
+                    | "onCreate"
+                    | "Awake"
+                    | "Start"
+                    | "VSMain"
+                    | "PSMain"
+                    | "CSMain"
             ) && matches!(kind, "function" | "method")
             {
                 builder.add_entry_point(name, Some(&id), span.start_line, span.end_line);
             }
             let mut typed_vars = parent
                 .as_ref()
-                .map(|p| p.typed_vars.clone())
+                .map(|p| p.typed_vars.borrow().clone())
                 .unwrap_or_default();
+            if let Some((Some(recv_var), recv_ty)) = go_recv {
+                typed_vars.insert(recv_var.to_string(), recv_ty);
+            }
             collect_scope_types(node, source, &mut typed_vars);
             parent = Some(Scope {
                 id,
                 name: qualified,
                 kind,
-                typed_vars,
+                typed_vars: Rc::new(RefCell::new(typed_vars)),
             });
-        } else if let Some(scope) = parent.as_mut() {
-            collect_local_var_type(node, source, &mut scope.typed_vars);
+        } else if let Some(scope) = parent.as_ref() {
+            collect_local_var_type(node, source, &mut scope.typed_vars.borrow_mut());
+        }
+
+        if matches!(builder.language(), "Shell" | "PowerShell") && node.kind() == "command" {
+            let owner_id = parent
+                .as_ref()
+                .map_or(file.as_str(), |scope| scope.id.as_str());
+            record_shell_command(builder, node, source, owner_id, &file);
         }
 
         if let Some(callee) = call_target(node, source) {
@@ -120,7 +158,7 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
                     .unwrap_or(callee.as_str());
                 if let Some((recv, method)) = stripped.split_once('.') {
                     if !method.contains('.') {
-                        if let Some(type_name) = scope.typed_vars.get(recv) {
+                        if let Some(type_name) = scope.typed_vars.borrow().get(recv) {
                             builder.add_reference(
                                 id,
                                 &format!("{type_name}.{method}"),
@@ -301,11 +339,13 @@ fn declaration<'a>(
         "method_definition"
         | "method_declaration"
         | "constructor_declaration"
-        | "local_function_statement" => "method",
+        | "local_function_statement"
+        | "class_method_definition" => "method",
         "class_declaration"
         | "class_definition"
         | "class_specifier"
         | "class_name_statement"
+        | "class_statement"
         | "inner_class"
         | "object_declaration" => "class",
         "record_declaration" | "struct_item" | "struct_declaration" | "struct_specifier" => {
@@ -314,6 +354,11 @@ fn declaration<'a>(
         "interface_declaration" => "interface",
         "trait_item" => "trait",
         "enum_item" | "enum_declaration" | "enum_specifier" => "enum",
+        "type_spec" | "type_alias" => match node.child_by_field_name("type").map(|t| t.kind()) {
+            Some("struct_type") => "struct",
+            Some("interface_type") => "interface",
+            _ => "type",
+        },
         "type_alias_declaration" | "type_item" | "typealias_declaration" => "type",
         "impl_item" => {
             name = field_text(node, "type", source);
@@ -367,6 +412,9 @@ fn declaration<'a>(
                     "identifier"
                         | "type_identifier"
                         | "simple_identifier"
+                        | "simple_name"
+                        | "function_name"
+                        | "word"
                         | "name"
                         | "property_identifier"
                 )
@@ -429,6 +477,27 @@ fn normalize_callee(text: &str) -> Option<String> {
 }
 
 fn record_bases(builder: &mut AnalysisBuilder, node: Node<'_>, source: &str, owner: &str) {
+    if builder.language() == "Go" && node.kind() == "type_spec" {
+        if let Some(ty) = node.child_by_field_name("type") {
+            if matches!(ty.kind(), "struct_type" | "interface_type") {
+                let mut cur = ty.walk();
+                for list in ty.named_children(&mut cur) {
+                    let mut lcur = list.walk();
+                    for member in list.named_children(&mut lcur) {
+                        if member.kind() == "field_declaration"
+                            && member.child_by_field_name("name").is_none()
+                        {
+                            if let Some(embed_ty) = member.child_by_field_name("type") {
+                                emit_base(builder, embed_ty, source, owner);
+                            }
+                        } else if ty.kind() == "interface_type" && member.kind() != "method_elem" {
+                            emit_base(builder, member, source, owner);
+                        }
+                    }
+                }
+            }
+        }
+    }
     for field in [
         "superclasses",
         "superclass",
@@ -568,7 +637,28 @@ fn record_import(builder: &mut AnalysisBuilder, node: Node<'_>, source: &str, fi
                 }
             }
         }
-        "using_directive" | "import_declaration" | "import_header" | "import" => {
+        "import_spec" if builder.language() == "Go" => {
+            if let Some(module) = field_text(node, "path", source).and_then(as_literal) {
+                builder.add_reference(file, module, KIND_IMPORT, evidence.clone());
+                let explicit = field_text(node, "name", source).map(str::trim);
+                match explicit {
+                    Some("_") => {}
+                    Some(".") => binding(builder, file, module, "*", "*", &evidence, false),
+                    Some(alias) if !alias.is_empty() => {
+                        binding(builder, file, module, "*", alias, &evidence, false);
+                    }
+                    _ => {
+                        let alias = default_go_pkg_alias(module);
+                        if !alias.is_empty() {
+                            binding(builder, file, module, "*", alias, &evidence, false);
+                        }
+                    }
+                }
+            }
+        }
+        "using_directive" | "import_declaration" | "import_header" | "import"
+            if builder.language() != "Go" =>
+        {
             let target = raw
                 .trim_end_matches(';')
                 .split_once(' ')
@@ -987,7 +1077,9 @@ fn clean_declared_type(raw: &str) -> Option<String> {
         .trim()
         .trim_start_matches(':')
         .trim_start_matches('&')
+        .trim_start_matches('*')
         .trim_start_matches("mut ")
+        .trim_end_matches('*')
         .trim();
     if let Some((head, _)) = s.split_once('=').or_else(|| s.split_once('|')) {
         s = head.trim();
@@ -1102,17 +1194,26 @@ fn collect_scope_types(node: Node<'_>, source: &str, out: &mut BTreeMap<String, 
 fn collect_local_var_type(node: Node<'_>, source: &str, out: &mut BTreeMap<String, String>) {
     if !matches!(
         node.kind(),
-        "variable_declarator" | "let_declaration" | "assignment"
+        "variable_declarator"
+            | "let_declaration"
+            | "assignment"
+            | "short_var_declaration"
+            | "var_spec"
     ) {
         return;
     }
-    let Some(name_node) = node
+    let Some(mut name_node) = node
         .child_by_field_name("name")
         .or_else(|| node.child_by_field_name("pattern"))
         .or_else(|| node.child_by_field_name("left"))
     else {
         return;
     };
+    if name_node.kind() == "expression_list" {
+        if let Some(first) = name_node.named_child(0) {
+            name_node = first;
+        }
+    }
     let var = text(name_node, source)
         .trim()
         .trim_start_matches("mut ")
@@ -1127,21 +1228,325 @@ fn collect_local_var_type(node: Node<'_>, source: &str, out: &mut BTreeMap<Strin
         out.insert(var.to_string(), ty);
         return;
     }
-    if let Some(val) = node
+    if let Some(mut val) = node
         .child_by_field_name("value")
         .or_else(|| node.child_by_field_name("right"))
     {
+        if val.kind() == "expression_list" {
+            if let Some(first) = val.named_child(0) {
+                val = first;
+            }
+        }
+        if val.kind() == "unary_expression" {
+            if let Some(inner) = val.child_by_field_name("operand").or_else(|| val.named_child(0)) {
+                val = inner;
+            }
+        }
         let ctor_raw = if val.kind() == "new_expression" {
             val.child_by_field_name("constructor")
                 .map(|c| text(c, source))
+        } else if val.kind() == "composite_literal" {
+            val.child_by_field_name("type").map(|c| text(c, source))
         } else if matches!(val.kind(), "call" | "call_expression") {
-            val.child_by_field_name("function")
-                .map(|c| text(c, source).split("::").next().unwrap_or_default())
+            val.child_by_field_name("function").map(|c| {
+                let fn_txt = text(c, source);
+                let tail = fn_txt.rsplit([':', '.']).next().unwrap_or(fn_txt);
+                if let Some(rest) = tail.strip_prefix("New").filter(|r| r.starts_with(char::is_uppercase)) {
+                    rest
+                } else {
+                    fn_txt.split("::").next().unwrap_or_default()
+                }
+            })
         } else {
             None
         };
         if let Some(ty) = ctor_raw.and_then(clean_declared_type) {
             out.insert(var.to_string(), ty);
+        }
+    }
+}
+
+fn go_receiver_info<'a>(node: Node<'_>, source: &'a str) -> Option<(Option<&'a str>, String)> {
+    let recv_list = node.child_by_field_name("receiver")?;
+    let param = recv_list.named_child(0)?;
+    let recv_var = param
+        .child_by_field_name("name")
+        .map(|n| text(n, source).trim())
+        .filter(|v| !v.is_empty() && *v != "_");
+    let ty_node = param.child_by_field_name("type").or(Some(param))?;
+    let recv_ty = clean_declared_type(text(ty_node, source))?;
+    Some((recv_var, recv_ty))
+}
+
+fn default_go_pkg_alias(module: &str) -> &str {
+    let mut parts = module.rsplit('/');
+    let last = parts.next().unwrap_or(module);
+    if last.len() >= 2
+        && last.starts_with('v')
+        && last[1..].chars().all(|c| c.is_ascii_digit())
+    {
+        if let Some(prev) = parts.next() {
+            if !prev.is_empty() {
+                return prev;
+            }
+        }
+    }
+    last.split('.').next().unwrap_or(last)
+}
+
+fn clean_shell_script_target(raw: &str) -> Option<String> {
+    let mut s = raw.trim().trim_matches(['"', '\'', '`']).replace('\\', "/");
+    for prefix in [
+        "$(dirname \"$0\")/",
+        "$(dirname $0)/",
+        "${SCRIPT_DIR}/",
+        "$SCRIPT_DIR/",
+        "${ROOT_DIR}/",
+        "$ROOT_DIR/",
+        "${ROOT}/",
+        "$ROOT/",
+        "${0%/*}/",
+        "$PSScriptRoot/",
+        "${PSScriptRoot}/",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    if s.is_empty()
+        || s.starts_with('-')
+        || s.contains(['$', '*', '?', '|', ';', '&', '>', '<', ' ', '\n'])
+    {
+        return None;
+    }
+    Some(s)
+}
+
+fn is_shell_builtin(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "echo"
+            | "printf"
+            | "cd"
+            | "pwd"
+            | "ls"
+            | "cp"
+            | "mv"
+            | "rm"
+            | "mkdir"
+            | "rmdir"
+            | "cat"
+            | "grep"
+            | "rg"
+            | "sed"
+            | "awk"
+            | "find"
+            | "xargs"
+            | "sort"
+            | "uniq"
+            | "head"
+            | "tail"
+            | "wc"
+            | "tr"
+            | "cut"
+            | "chmod"
+            | "chown"
+            | "ln"
+            | "touch"
+            | "test"
+            | "["
+            | "[["
+            | "true"
+            | "false"
+            | "exit"
+            | "return"
+            | "export"
+            | "local"
+            | "readonly"
+            | "declare"
+            | "typeset"
+            | "set"
+            | "unset"
+            | "shift"
+            | "trap"
+            | "wait"
+            | "sleep"
+            | "kill"
+            | "exec"
+            | "eval"
+            | "command"
+            | "type"
+            | "which"
+            | "curl"
+            | "wget"
+            | "tar"
+            | "gzip"
+            | "unzip"
+            | "zip"
+            | "git"
+            | "docker"
+            | "systemctl"
+            | "journalctl"
+            | "go"
+            | "cargo"
+            | "npm"
+            | "npx"
+            | "pip"
+    )
+}
+
+fn is_powershell_builtin(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "write-host"
+            | "write-output"
+            | "write-error"
+            | "write-warning"
+            | "write-verbose"
+            | "set-location"
+            | "get-location"
+            | "push-location"
+            | "pop-location"
+            | "get-content"
+            | "set-content"
+            | "add-content"
+            | "out-file"
+            | "out-null"
+            | "get-item"
+            | "get-childitem"
+            | "new-item"
+            | "remove-item"
+            | "copy-item"
+            | "move-item"
+            | "test-path"
+            | "join-path"
+            | "split-path"
+            | "resolve-path"
+            | "select-object"
+            | "where-object"
+            | "foreach-object"
+            | "sort-object"
+            | "measure-object"
+            | "convertto-json"
+            | "convertfrom-json"
+            | "invoke-restmethod"
+            | "invoke-webrequest"
+            | "start-process"
+            | "stop-process"
+            | "get-process"
+            | "start-sleep"
+            | "set-strictmode"
+    )
+}
+
+fn record_shell_command(
+    builder: &mut AnalysisBuilder,
+    node: Node<'_>,
+    source: &str,
+    owner_id: &str,
+    file: &str,
+) {
+    let evidence = location(builder, node);
+    if builder.language() == "Shell" {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return;
+        };
+        let cmd = text(name_node, source).trim();
+        if cmd.is_empty() {
+            return;
+        }
+        let mut cursor = node.walk();
+        let args: Vec<&str> = node
+            .named_children(&mut cursor)
+            .filter(|c| {
+                c.id() != name_node.id() && !c.kind().ends_with("redirect")
+            })
+            .map(|c| text(c, source).trim())
+            .collect();
+        if matches!(cmd, "source" | ".") {
+            if let Some(target) = args.first().and_then(|a| clean_shell_script_target(a)) {
+                builder.add_reference(file, &target, KIND_IMPORT, evidence);
+            }
+        } else if matches!(
+            cmd,
+            "sh" | "bash" | "zsh" | "dash" | "python" | "python3" | "pwsh" | "powershell" | "node"
+        ) {
+            if let Some(target) = args
+                .into_iter()
+                .find(|a| !a.starts_with('-'))
+                .and_then(clean_shell_script_target)
+            {
+                builder.add_reference(owner_id, &target, KIND_REFERENCES, evidence.clone());
+                builder.add_reference(file, &target, KIND_IMPORT, evidence);
+            }
+        } else if cmd.contains('/')
+            || cmd.ends_with(".sh")
+            || cmd.ends_with(".py")
+            || cmd.ends_with(".ps1")
+        {
+            if let Some(target) = clean_shell_script_target(cmd) {
+                builder.add_reference(owner_id, &target, KIND_REFERENCES, evidence.clone());
+                builder.add_reference(file, &target, KIND_IMPORT, evidence);
+            }
+        } else if !is_shell_builtin(cmd)
+            && cmd.len() < 120
+            && cmd
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            builder.add_reference(owner_id, cmd, KIND_CALL, evidence);
+        }
+    } else if builder.language() == "PowerShell" {
+        let mut cursor = node.walk();
+        let is_dot_sourced = node.named_children(&mut cursor).any(|c| {
+            c.kind() == "command_invokation_operator" && text(c, source).trim() == "."
+        });
+        let Some(cmd_node) = node.child_by_field_name("command_name") else {
+            return;
+        };
+        let cmd = text(cmd_node, source).trim();
+        if cmd.is_empty() {
+            return;
+        }
+        if is_dot_sourced {
+            if let Some(target) = clean_shell_script_target(cmd) {
+                builder.add_reference(file, &target, KIND_IMPORT, evidence);
+            }
+            return;
+        }
+        if cmd.eq_ignore_ascii_case("Import-Module") {
+            if let Some(elems) = node.child_by_field_name("command_elements") {
+                let mut ecur = elems.walk();
+                for el in elems.named_children(&mut ecur) {
+                    let raw = text(el, source).trim();
+                    if !raw.is_empty() && !raw.starts_with('-') {
+                        if let Some(target) = clean_shell_script_target(raw) {
+                            builder.add_reference(file, &target, KIND_IMPORT, evidence);
+                        }
+                        break;
+                    }
+                }
+            }
+            return;
+        }
+        if cmd.contains('/')
+            || cmd.contains('\\')
+            || cmd.to_ascii_lowercase().ends_with(".ps1")
+            || cmd.to_ascii_lowercase().ends_with(".cmd")
+            || cmd.to_ascii_lowercase().ends_with(".bat")
+        {
+            if let Some(target) = clean_shell_script_target(cmd) {
+                builder.add_reference(owner_id, &target, KIND_REFERENCES, evidence.clone());
+                builder.add_reference(file, &target, KIND_IMPORT, evidence);
+            }
+        } else if !is_powershell_builtin(cmd)
+            && cmd.len() < 120
+            && cmd
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            builder.add_reference(owner_id, cmd, KIND_CALL, evidence);
         }
     }
 }

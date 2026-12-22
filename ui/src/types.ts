@@ -1,4 +1,4 @@
-export type Phase = "idle" | "scanning" | "indexing" | "ready" | "cancelled" | "error";
+export type Phase = "idle" | "scanning" | "indexing" | "embedding" | "ready" | "cancelled" | "error";
 export interface RecentProject {
   root: string;
   name: string;

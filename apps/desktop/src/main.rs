@@ -313,7 +313,7 @@ impl Session {
                 }
                 {
                     let mut p = self.progress.lock().unwrap();
-                    if p.phase != "indexing" {
+                    if !matches!(p.phase.as_str(), "indexing" | "embedding") {
                         p.phase = "scanning".into();
                         p.message = "Checking project files".into();
                         p.current = 0;

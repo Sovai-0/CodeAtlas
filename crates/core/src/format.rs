@@ -17,6 +17,32 @@ fn conf_tag(c: Confidence) -> &'static str {
     }
 }
 
+pub(crate) fn render_memory_block(memories: &[MemoryHit], max_tokens: usize) -> String {
+    if memories.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("[memory]\n");
+    let compact_summary = max_tokens > 0 && max_tokens <= 600;
+    for m in memories {
+        let freshness = if m.stale_anchors.is_empty() {
+            "fresh".to_string()
+        } else {
+            format!("!verify:{}", m.stale_anchors.join(","))
+        };
+        let summary = if compact_summary && m.entry.summary.chars().count() > 160 {
+            let clipped: String = m.entry.summary.chars().take(157).collect();
+            format!("{}...", clipped.trim_end())
+        } else {
+            m.entry.summary.clone()
+        };
+        out.push_str(&format!(
+            "!{} [{}|{}] {}: {}\n",
+            m.entry.id, m.entry.kind, freshness, m.entry.title, summary
+        ));
+    }
+    out
+}
+
 /// Renders a `ContextPack` in Atlas Compact Format (ACF), minimizing token usage via
 /// dictionary file aliases (`F1`, `F2`) and compact 1-line signatures.
 pub fn render_context_acf(pack: &ContextPack) -> String {
@@ -83,18 +109,7 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
     }
 
     if !pack.memories.is_empty() {
-        out.push_str("[memory]\n");
-        for m in &pack.memories {
-            let freshness = if m.stale_anchors.is_empty() {
-                "fresh".to_string()
-            } else {
-                format!("!verify:{}", m.stale_anchors.join(","))
-            };
-            out.push_str(&format!(
-                "!{} [{}|{}] {}: {}\n",
-                m.entry.id, m.entry.kind, freshness, m.entry.title, m.entry.summary
-            ));
-        }
+        out.push_str(&render_memory_block(&pack.memories, pack.max_tokens));
     }
 
     if pack.level == "L0" {

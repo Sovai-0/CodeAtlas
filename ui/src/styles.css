@@ -57,7 +57,7 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .srow { display: flex; align-items: center; gap: 8px; font-weight: 600; text-transform: capitalize; } .srow em { margin-left: auto; font-style: normal; color: var(--muted); font-weight: 400; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .status.ready .dot { background: var(--ok); } .status.error .dot { background: var(--err); }
-.status.scanning .dot, .status.indexing .dot { background: var(--accent); animation: pulse 1s infinite; }
+.status.scanning .dot, .status.indexing .dot, .status.embedding .dot { background: var(--accent); animation: pulse 1s infinite; }
 .status.cancelled .dot { background: var(--warn); }
 @keyframes pulse { 50% { opacity: .3; } }
 .bar { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 6px; flex: 1; }

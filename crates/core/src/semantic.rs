@@ -327,6 +327,7 @@ pub fn sync_symbol_vectors(
     nodes: &BTreeMap<String, Node>,
     callees_by_source: &BTreeMap<String, Vec<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
 ) -> Result<usize> {
     if !is_semantic_available() {
         return Ok(0);
@@ -376,6 +377,8 @@ pub fn sync_symbol_vectors(
         return Ok(0);
     }
 
+    let total_pending = pending.len();
+    on_progress(0, total_pending);
     let mut embedded = 0usize;
     let mut ins = txn.prepare(
         "INSERT OR REPLACE INTO symbol_vectors(node_id, path, card_hash, dims, vector) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -393,6 +396,7 @@ pub fn sync_symbol_vectors(
             ins.execute(params![id, path, hash, EMBED_DIMS as i64, bytes])?;
             embedded += 1;
         }
+        on_progress(embedded, total_pending);
     }
     Ok(embedded)
 }

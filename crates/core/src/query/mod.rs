@@ -864,7 +864,24 @@ pub(crate) fn build_context(
     let compact_chain =
         level == ContextLevel::L2 && implementation_first && !is_exact && !small_repo;
     let chain_search = level.includes_graph() && (compact_chain || is_flow || is_exact);
-    let candidate_affinity: BTreeMap<String, i32> = candidates
+    let query_words = tokens(query);
+    let mut container_methods: BTreeMap<String, Node> = BTreeMap::new();
+    if !is_exact && !small_repo {
+        for cand in candidates.iter().take(5) {
+            if is_oop_container_at_header(cand) {
+                if let Ok(Some(method)) = resolve_oop_container_method(
+                    &db,
+                    &cand.node,
+                    &candidates,
+                    &query_words,
+                    scope_paths,
+                ) {
+                    container_methods.insert(cand.node.id.clone(), method);
+                }
+            }
+        }
+    }
+    let mut candidate_affinity: BTreeMap<String, i32> = candidates
         .iter()
         .filter(|c| {
             c.score >= 0.45
@@ -873,6 +890,11 @@ pub(crate) fn build_context(
         })
         .map(|c| (c.node.id.clone(), ((c.score * 22.0) as i32).max(6)))
         .collect();
+    for (cid, method) in &container_methods {
+        if let Some(&aff) = candidate_affinity.get(cid) {
+            candidate_affinity.entry(method.id.clone()).or_insert(aff);
+        }
+    }
     let mut chain = EvidenceChain::default();
     let mut best_chain = None;
     if chain_search {
@@ -890,9 +912,12 @@ pub(crate) fn build_context(
             .collect();
         for index in viable_indices {
             let candidate = &candidates[index];
+            let seed_node = container_methods
+                .get(&candidate.node.id)
+                .unwrap_or(&candidate.node);
             let evidence = build_evidence_chain(
                 &db,
-                &candidate.node,
+                seed_node,
                 scope_paths,
                 implementation_first,
                 query,
@@ -921,19 +946,28 @@ pub(crate) fn build_context(
         }
 
         // Weighted Shortest-Path A↔B Bridge: when a query matches two distinct non-test poles
-        // from different files and the second pole is not yet covered in `[chain]`, connect them!
+        // from different files (or distinct OOP containers) and the second pole is not yet covered in `[chain]`, connect them!
         if candidates.len() >= 2 && (is_flow || chain.lines.is_empty()) {
             let first = &candidates[0];
+            let first_pole = container_methods
+                .get(&first.node.id)
+                .unwrap_or(&first.node);
             if let Some(second) = candidates.iter().skip(1).find(|c| {
-                c.score >= 0.62
+                let second_pole = container_methods.get(&c.node.id).unwrap_or(&c.node);
+                c.score >= 0.58
                     && has_direct_evidence(c)
                     && !is_test_node(&c.node)
                     && !matches!(c.node.kind.as_str(), "file" | "module" | "type")
-                    && c.node.span.path != first.node.span.path
-                    && !chain.files.iter().any(|(p, _)| *p == c.node.span.path)
+                    && (c.node.span.path != first.node.span.path
+                        || (container_methods.contains_key(&first.node.id)
+                            && first_pole.id != second_pole.id))
+                    && !chain.files.iter().any(|(p, _)| *p == second_pole.span.path)
             }) {
+                let second_pole = container_methods
+                    .get(&second.node.id)
+                    .unwrap_or(&second.node);
                 if let Ok(Some(bridge)) =
-                    shortest_path_between(&db, &first.node, &second.node, 5, scope_paths)
+                    shortest_path_between(&db, first_pole, second_pole, 5, scope_paths)
                 {
                     if (1..=5).contains(&bridge.hops.len()) {
                         if let Some((bridge_line, bridge_files)) =
@@ -1048,6 +1082,24 @@ pub(crate) fn build_context(
     } else {
         None
     };
+    // When S1 is an OOP class/struct container matched only at its header, aim `[read]` at its
+    // primary active method rather than 30+ lines of fields/imports at the top of the class.
+    if !is_exact && !small_repo {
+        if let Some(first_id) = candidates.first().map(|c| c.node.id.clone()) {
+            if let Some(primary_method) = container_methods.get(&first_id) {
+                if primary_method.span.path == candidates[0].node.span.path {
+                    candidates[0].evidence_line = primary_method.span.start_line;
+                } else if !chain
+                    .reads
+                    .iter()
+                    .any(|s| s.path == primary_method.span.path)
+                {
+                    chain.reads.insert(0, primary_method.span.clone());
+                }
+            }
+        }
+    }
+
     let read_spans = if level == ContextLevel::L2 && !small_repo {
         context_read_spans(&db, &candidates, &chain, query, goal)?
     } else {
@@ -1841,4 +1893,137 @@ pub(crate) fn all_edges(db: &Connection) -> Result<Vec<Edge>> {
         "SELECT data FROM edges ORDER BY kind, source, target, rowid",
         &[],
     )
+}
+
+fn is_oop_container_at_header(cand: &RankedCandidate) -> bool {
+    matches!(
+        cand.node.kind.as_str(),
+        "class" | "struct" | "interface" | "impl"
+    ) && cand.node.span.end_line.saturating_sub(cand.node.span.start_line) >= 12
+        && cand.evidence_line <= cand.node.span.start_line.saturating_add(3)
+}
+
+fn resolve_oop_container_method(
+    db: &Connection,
+    container: &Node,
+    peers: &[RankedCandidate],
+    query_words: &[String],
+    scope_paths: &[String],
+) -> Result<Option<Node>> {
+    let qual_prefix = format!("{}.%", escape_like(&container.name));
+    let mut stmt = db.prepare_cached(
+        r"SELECT data FROM nodes
+          WHERE kind IN ('method', 'function')
+            AND (
+                (path = ?1 AND start_line >= ?2 AND end_line <= ?3)
+                OR qualified_name LIKE ?4 ESCAPE '\'
+            )
+          ORDER BY (path = ?1) DESC, start_line LIMIT 32",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            container.span.path,
+            container.span.start_line,
+            container.span.end_line,
+            qual_prefix
+        ],
+        row_json::<Node>,
+    )?;
+    let container_is_test = is_test_node(container);
+    let mut members = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let m = row?;
+        if !path_in_scope(&m.span.path, scope_paths)
+            || (!container_is_test && is_test_node(&m))
+            || !seen.insert(m.id.clone())
+        {
+            continue;
+        }
+        members.push(m);
+    }
+    if members.is_empty() {
+        return Ok(None);
+    }
+
+    let container_tokens: BTreeSet<String> = tokens(&container.name).into_iter().collect();
+    let specific_words: Vec<String> = query_words
+        .iter()
+        .filter(|w| !container_tokens.contains(*w))
+        .cloned()
+        .collect();
+    let peer_ids: BTreeSet<&str> = peers
+        .iter()
+        .filter(|p| p.node.id != container.id)
+        .map(|p| p.node.id.as_str())
+        .collect();
+    let peer_paths: BTreeSet<&str> = peers
+        .iter()
+        .filter(|p| p.node.id != container.id && p.node.span.path != container.span.path)
+        .map(|p| p.node.span.path.as_str())
+        .collect();
+    let peer_type_prefixes: Vec<String> = peers
+        .iter()
+        .filter(|p| p.node.id != container.id)
+        .map(|p| format!("{}.", p.node.name))
+        .collect();
+
+    let mut best: Option<(i32, Node)> = None;
+    for m in members {
+        let lower_name = m.name.to_ascii_lowercase();
+        let is_boilerplate = m.name == container.name
+            || matches!(
+                lower_name.as_str(),
+                "new" | "init" | "__init__" | "constructor" | "tostring" | "hashcode" | "equals"
+            );
+        let mut sc = if is_boilerplate { -22 } else { 4 };
+        if m.span.end_line > m.span.start_line.saturating_add(2) {
+            sc += 8;
+        }
+        if m.metadata.contains_key("exported") {
+            sc += 6;
+        }
+        let word_hits = search::lexical_overlap(&m.name, &specific_words) as i32;
+        sc += word_hits * 34;
+
+        let edges = direct_edges(
+            db,
+            &m.id,
+            true,
+            true,
+            &["call", "database", "api_client", "route"],
+            None,
+            24,
+        )?;
+        sc += (edges.len().min(8) as i32) * 5;
+        let mut connects_to_peer = false;
+        for e in &edges {
+            let other_id = if e.source == m.id {
+                &e.target
+            } else {
+                &e.source
+            };
+            if peer_ids.contains(other_id.as_str()) {
+                connects_to_peer = true;
+                break;
+            }
+            if let Some(other) = node_by_id(db, other_id)? {
+                if peer_paths.contains(other.span.path.as_str())
+                    || other.metadata.get("qualified_name").is_some_and(|q| {
+                        peer_type_prefixes.iter().any(|pref| q.starts_with(pref))
+                    })
+                {
+                    connects_to_peer = true;
+                    break;
+                }
+            }
+        }
+        if connects_to_peer {
+            sc += 90;
+        }
+        if best.as_ref().is_none_or(|(b_sc, _)| sc > *b_sc) {
+            best = Some((sc, m));
+        }
+    }
+    Ok(best.map(|(_, node)| node))
 }

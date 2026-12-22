@@ -1,4 +1,4 @@
-# CodeAtlas v0.4.2 — AI Context Operating System
+# CodeAtlas v0.4.3 — AI Context Operating System
 
 CodeAtlas is a 100% local context, graph intelligence, memory, and multi-agent coordination layer for **Codex, Antigravity, and Claude Code**. The desktop app, CLI, and 7-tool stdio MCP server share one Rust engine, SQLite v2 index, real `o200k_base` BPE token budgeter, and bundled offline multilingual ONNX semantic model (`multilingual-e5-small` INT8) — zero API keys or cloud calls required.
 
@@ -54,6 +54,10 @@ Optionally, click **Add block** (`AGENTS.md` / `CLAUDE.md`) in the desktop sideb
 
 ## Core Capabilities
 
+- **Language & DevOps Universality (`ANALYZER_VERSION = 3`), Live Embedding Progress, `[memory]` Quota & OOP Method Resolution (`v0.4.3`):**
+  - Full Tree-sitter AST analysis & cross-file resolution for **Go** (`go.mod` packages, same-package siblings, typed receiver methods `func (s *Store) Reserve(...)`, HTTP routes, `*_test.go`), **Shell / Bash**, **PowerShell**, and native **HLSL / GLSL** shaders, plus automatic `#!` shebang detection for extensionless scripts and structured DevOps/config extractors (`systemd` `.service`/`.timer`/`.socket`/`.mount`, `Dockerfile`, `Caddyfile`, `.ini`/`.properties`, `.csproj`/`.xml`, `.gradle`, `.cmd`/`.bat`, `.mcmeta`).
+  - Anti-hijack hybrid search calibration (prevents zero-overlap semantic vector neighbors from displacing strong multi-term lexical hits), static/same-package `ClassName.method()` call resolution for Java/Kotlin/C#, and OOP class-only query method targeting (automatically resolving active member methods for `[chain]` bridging and `[read]` spans).
+  - Live `embedding M/N` progress bar during ONNX symbol vectorization and a `~28%` token quota on `[memory]` in compact `L1`–`L4` budgets so recalled notes never starve code focus or micro-proofs.
 - **Umbrella Multi-Repository MCP Auto-Discovery, Root `.gitignore` Hygiene & Long-Query Identifier Boost (`v0.4.2`):**
   - Automatically discovers nested indexed child repositories up to 3 levels deep inside umbrella workspaces (e.g. `Workspace/Repo/*`), exposes all 7 MCP tools to Codex, accepts short repository names or relative paths in `project`, and avoids sticky cross-repo caching when `project` is omitted.
   - Automatically ensures `.codeatlas/` is listed in the repository's `.gitignore` and `.git/info/exclude` (preserving `CRLF`/`LF` without duplicates) so `git status` stays clean and bundlers like Next.js 16 Turbopack never scan live `.codeatlas/index.db-shm` WAL files during `next build`.

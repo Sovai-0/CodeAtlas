@@ -113,6 +113,29 @@ fn finish_with_minimal_context(pack: &mut ContextPack, query: &str) {
 /// Trim to the requested budget, allowing one bare target span as the minimum useful reply.
 pub(crate) fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
     let max_tokens = pack.max_tokens;
+    // Cap [memory] share (~28% of max_tokens) on code context packs before overall check so
+    // multiple verbose memories never crowd out [focus], [chain], or [proof] at compact budgets.
+    if pack.level != "L0"
+        && !pack.repeat_unchanged
+        && !pack.items.is_empty()
+        && !pack.memories.is_empty()
+        && max_tokens > 0
+    {
+        let mem_cap = (max_tokens * 28 / 100).max(75);
+        while pack.memories.len() > 1
+            && budget::count_tokens(&format::render_memory_block(&pack.memories, max_tokens))
+                > mem_cap
+        {
+            pack.memories.pop();
+        }
+        if max_tokens <= 520
+            && budget::count_tokens(&format::render_memory_block(&pack.memories, max_tokens))
+                > (max_tokens * 36 / 100).max(85)
+        {
+            pack.memories.pop();
+        }
+    }
+
     let measure = |p: &ContextPack| budget::count_tokens(&format::render_context_acf(p));
     let mut cur = measure(pack);
     if cur <= max_tokens {

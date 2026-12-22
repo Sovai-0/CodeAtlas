@@ -115,6 +115,54 @@ fn tree_sitter_parses_representative_syntax_for_each_language() {
             "Prisma",
             Some("Work"),
         ),
+        (
+            "fixture.go",
+            "package demo\ntype Store struct{}\nfunc (s *Store) Work() bool { return true }\n",
+            "Go",
+            Some("Work"),
+        ),
+        (
+            "fixture.sh",
+            "#!/usr/bin/env bash\nwork_now() {\n  echo ok\n}\n",
+            "Shell",
+            Some("work_now"),
+        ),
+        (
+            "fixture.ps1",
+            "function Invoke-Work {\n  return $true\n}\n",
+            "PowerShell",
+            Some("Invoke-Work"),
+        ),
+        (
+            "fixture.hlsl",
+            "float4 PSMain(float2 uv : TEXCOORD0) : SV_Target { return float4(uv, 0.0, 1.0); }\n",
+            "HLSL",
+            Some("PSMain"),
+        ),
+        (
+            "fixture.vsh",
+            "void main() {}\n",
+            "GLSL",
+            Some("main"),
+        ),
+        (
+            "pack.mcmeta",
+            "{\"pack\": {\"pack_format\": 34}}",
+            "JSON",
+            Some("pack"),
+        ),
+        (
+            "deploy",
+            "#!/usr/bin/env bash\nrun_deploy() {\n  echo go\n}\n",
+            "Shell",
+            Some("run_deploy"),
+        ),
+        (
+            "healthchecks",
+            "#!/usr/bin/env python3\ndef check_all():\n    return True\n",
+            "Python",
+            Some("check_all"),
+        ),
     ];
     for (path, code, language, symbol) in fixtures {
         let index = analyze(path, code);
@@ -259,5 +307,87 @@ fn v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_rec
     assert!(
         ui_api_edges.len() >= 2,
         "Expected both wrapper and template API client edges from UI to route.ts, got: {ui_api_edges:?}"
+    );
+}
+
+#[test]
+fn v043_resolves_go_modules_same_package_siblings_receiver_methods_and_systemd_devops() {
+    let files = project(&[
+        ("go.mod", "module personal-lab\n\ngo 1.24\n\nrequire github.com/mattn/go-sqlite3 v1.14.22\n"),
+        (
+            "internal/budget/store.go",
+            "package budget\n\ntype Store struct {\n\tpath string\n}\n\nfunc NewStore(path string) *Store {\n\treturn &Store{path: path}\n}\n\nfunc (s *Store) Reserve(mb int) bool {\n\treturn mb > 0\n}\n",
+        ),
+        (
+            "cmd/labd/watchdog.go",
+            "package main\n\nfunc startWatchdog() bool {\n\treturn true\n}\n",
+        ),
+        (
+            "cmd/labd/main.go",
+            "package main\n\nimport \"personal-lab/internal/budget\"\n\nfunc main() {\n\tstartWatchdog()\n\ts := budget.NewStore(\"lab.db\")\n\ts.Reserve(512)\n}\n",
+        ),
+        (
+            "deploy/catalog.sh",
+            "#!/usr/bin/env bash\nload_catalog() {\n  echo catalog\n}\n",
+        ),
+        (
+            "deploy/control.sh",
+            "#!/usr/bin/env bash\nsource ./deploy/catalog.sh\nrun_control() {\n  load_catalog\n}\n",
+        ),
+        (
+            "deploy/personal-lab-gateway@.service",
+            "[Unit]\nDescription=Gateway\n[Service]\nExecStart=/usr/local/lib/personal-lab/control.sh\n",
+        ),
+        (
+            "deploy/personal-lab-gateway.timer",
+            "[Unit]\nDescription=Timer\n[Timer]\nUnit=personal-lab-gateway@prod.service\n",
+        ),
+    ]);
+    let (edges, _) = resolve(&files);
+
+    // 1. Go cross-package call `budget.NewStore` -> `internal/budget/store.go:NewStore`
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "cmd/labd/main.go"
+            && e.target.contains("internal/budget/store.go")
+            && e.target.ends_with("NewStore")),
+        "Missing Go cross-package NewStore call edge: {edges:?}"
+    );
+    // 2. Go typed receiver method call `s.Reserve(512)` -> `Store.Reserve`
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "cmd/labd/main.go"
+            && e.target.contains("internal/budget/store.go")
+            && e.target.ends_with("Store.Reserve")),
+        "Missing Go typed receiver Store.Reserve call edge: {edges:?}"
+    );
+    // 3. Go same-package sibling call `startWatchdog()` -> `cmd/labd/watchdog.go:startWatchdog`
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "cmd/labd/main.go"
+            && e.target.contains("cmd/labd/watchdog.go")
+            && e.target.ends_with("startWatchdog")),
+        "Missing Go same-package sibling call edge: {edges:?}"
+    );
+    // 4. Shell `source ./deploy/catalog.sh` + `load_catalog` function call
+    assert!(
+        edges.iter().any(|e| e.kind == "call"
+            && e.evidence.path == "deploy/control.sh"
+            && e.target.contains("deploy/catalog.sh")
+            && e.target.ends_with("load_catalog")),
+        "Missing Shell cross-script function call edge: {edges:?}"
+    );
+    // 5. Systemd `.timer -> @.service -> control.sh`
+    assert!(
+        edges.iter().any(|e| e.kind == "import"
+            && e.evidence.path == "deploy/personal-lab-gateway.timer"
+            && e.target.contains("deploy/personal-lab-gateway@.service")),
+        "Missing Systemd timer -> template service edge: {edges:?}"
+    );
+    assert!(
+        edges.iter().any(|e| e.kind == "references"
+            && e.evidence.path == "deploy/personal-lab-gateway@.service"
+            && e.target.contains("deploy/control.sh")),
+        "Missing Systemd service ExecStart -> control.sh edge: {edges:?}"
     );
 }

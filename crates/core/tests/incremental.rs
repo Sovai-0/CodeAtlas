@@ -1116,3 +1116,152 @@ fn root_gitignore_auto_add_and_long_keyword_query_identifier_boost() {
         "Expected `openReviewSession` in `session.ts` to resist keyword soup dilution:\n{acf}"
     );
 }
+
+#[test]
+fn v043_mixed_go_tsx_ranking_memory_quota_and_oop_class_only_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Mixed Go + TSX repo (polyglot-ops pattern)
+    fs::write(root.join("go.mod"), "module personal-lab\n\ngo 1.24\n").unwrap();
+    fs::create_dir_all(root.join("internal/budget")).unwrap();
+    fs::write(
+        root.join("internal/budget/store.go"),
+        "// Package budget reserves resources in SQLite before project start.\npackage budget\n\ntype Store struct {\n\tdbPath string\n}\n\nfunc OpenStore(dbPath string) *Store {\n\treturn &Store{dbPath: dbPath}\n}\n\nfunc (s *Store) ReserveSqliteBudget(project string, megabytes int) error {\n\treturn nil\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("web/src")).unwrap();
+    fs::write(
+        root.join("web/src/main.tsx"),
+        "export function navigate(page: number) {\n  return page + 1;\n}\n",
+    )
+    .unwrap();
+
+    // 2. OOP Java classes with long field headers (`CastManager` -> `SpellRegistry`)
+    fs::create_dir_all(root.join("src/main/java/magica")).unwrap();
+    let mut cast_mgr = String::from("package magica;\n\npublic class CastManager {\n");
+    for i in 1..=20 {
+        cast_mgr.push_str(&format!("    private int fieldPad{i} = {i};\n"));
+    }
+    cast_mgr.push_str("    public CastManager() {}\n\n");
+    cast_mgr.push_str("    public boolean performSpellCast(String spellId) {\n        return SpellRegistry.lookupSpell(spellId);\n    }\n}\n");
+    fs::write(root.join("src/main/java/magica/CastManager.java"), cast_mgr).unwrap();
+
+    let mut spell_reg = String::from("package magica;\n\npublic class SpellRegistry {\n");
+    for i in 1..=20 {
+        spell_reg.push_str(&format!("    private static int slotPad{i} = {i};\n"));
+    }
+    spell_reg.push_str("    public static boolean lookupSpell(String spellId) {\n        return spellId != null && !spellId.isEmpty();\n    }\n}\n");
+    fs::write(
+        root.join("src/main/java/magica/SpellRegistry.java"),
+        spell_reg,
+    )
+    .unwrap();
+
+    let phases = std::sync::Mutex::new(Vec::new());
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    atlas_core::update(
+        root,
+        atlas_core::IndexJob {
+            rebuild: false,
+            cancelled: &cancelled,
+            progress: &|p| phases.lock().unwrap().push(p.phase),
+        },
+    )
+    .unwrap();
+    assert!(
+        phases.lock().unwrap().iter().any(|p| p == "ready"),
+        "Expected index job to reach ready phase: {:?}",
+        phases.lock().unwrap()
+    );
+
+    // A) Go backend query must rank `internal/budget/store.go` ahead of `web/src/main.tsx`
+    let go_pack = build_context_pack(
+        root,
+        "budget store reserve sqlite",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let go_acf = format::render_context_acf(&go_pack);
+    assert!(
+        go_pack
+            .items
+            .first()
+            .is_some_and(|first| first.node.span.path == "internal/budget/store.go"),
+        "Expected Go `store.go` symbol at S1 instead of TSX:\n{go_acf}"
+    );
+
+    // B) Verbose `[memory]` entries must be quota-capped at compact `max_tokens = 450`
+    for idx in 1..=3 {
+        memory::record(
+            root,
+            memory::RecordMemoryInput {
+                kind: "decision".into(),
+                title: format!("Budget architecture note {idx} for sqlite store"),
+                summary: "Detailed architectural explanation describing how budget store reservations persist across process restarts in SQLite with strict atomic transactions, quota enforcement, rollback invariants, and recovery semantics for polyglot-ops VPS.".repeat(2),
+                details: String::new(),
+                anchors: vec!["internal/budget/store.go".into()],
+                tags: vec!["budget".into(), "sqlite".into()],
+                agent: "codex".into(),
+            },
+        )
+        .unwrap();
+    }
+    let tight_pack = build_context_pack(
+        root,
+        "budget store reserve sqlite",
+        ContextLevel::L2,
+        450,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let tight_acf = format::render_context_acf(&tight_pack);
+    assert!(
+        tight_pack.used_tokens <= 450,
+        "Exceeded 450 budget: {}",
+        tight_pack.used_tokens
+    );
+    assert!(
+        tight_pack.memories.len() <= 2,
+        "Expected memory quota to trim verbose memories at 450 tokens, got {}:\n{tight_acf}",
+        tight_pack.memories.len()
+    );
+    assert!(
+        tight_acf.contains("[focus]") && tight_acf.contains("ReserveSqliteBudget"),
+        "Expected code focus to survive alongside capped memory:\n{tight_acf}"
+    );
+
+    // C) Class-only OOP query `"CastManager SpellRegistry"` must synthesize method-level `[chain]`
+    //    and target `performSpellCast` (line >= 20) in `[read]` rather than line 1 class header!
+    let oop_pack = build_context_pack(
+        root,
+        "CastManager SpellRegistry",
+        ContextLevel::L2,
+        1200,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let oop_acf = format::render_context_acf(&oop_pack);
+    assert!(
+        oop_acf.contains("[chain]")
+            && oop_acf.contains("performSpellCast")
+            && oop_acf.contains("lookupSpell"),
+        "Expected method-level `[chain]` between CastManager.performSpellCast and SpellRegistry.lookupSpell:\n{oop_acf}"
+    );
+    assert!(
+        oop_pack
+            .read_spans
+            .first()
+            .is_some_and(|s| s.path.ends_with("CastManager.java") && s.start_line >= 18),
+        "Expected `[read]` to target `performSpellCast` body instead of line-1 class header, got {:?}:\n{oop_acf}",
+        oop_pack.read_spans
+    );
+}

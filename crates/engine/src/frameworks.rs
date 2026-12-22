@@ -28,8 +28,24 @@ pattern!(
     r#"(?i)(?:ProjectReference\s+Include|android:name|android:resource)\s*=\s*"([^"]+)""#
 );
 pattern!(
+    XML_PKG_REF,
+    r#"(?i)PackageReference\s+Include\s*=\s*"([^"]+)"(?:\s+Version\s*=\s*"([^"]+)")?"#
+);
+pattern!(
+    XML_DEF_NAME,
+    r#"(?i)<(?:defName|Target\s+Name)\s*(?:=\s*"([^"]+)"|>([^<]+)</defName>)"#
+);
+pattern!(
     GRADLE_DEP,
     r#"(?i)\b(?:implementation|api|testImplementation|classpath|runtimeOnly)\s*\(?\s*['"]([^'"]+)['"]"#
+);
+pattern!(
+    GRADLE_TASK,
+    r#"(?:^\s*task\s+([A-Za-z_][A-Za-z_0-9]*)|tasks\.register\s*\(\s*['"]([A-Za-z_][A-Za-z_0-9-]*)['"])"#
+);
+pattern!(
+    GO_HTTP,
+    r#"\b(?:HandleFunc|Handle)\s*\(\s*["'](?:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/[^"']*)["']"#
 );
 pattern!(
     CMAKE_TARGET,
@@ -68,7 +84,7 @@ pattern!(
 );
 pattern!(
     ENV_VAR,
-    r#"(?:process\.env\.([A-Z][A-Z0-9_]{1,})|import\.meta\.env\.([A-Z][A-Z0-9_]{1,})|(?:os\.getenv|os\.environ\.get|std::env::var)\s*\(\s*['"]([A-Z][A-Z0-9_]{1,})['"])"#
+    r#"(?:process\.env\.([A-Z][A-Z0-9_]{1,})|import\.meta\.env\.([A-Z][A-Z0-9_]{1,})|(?:os\.getenv|os\.environ\.get|std::env::var|os\.Getenv|os\.LookupEnv)\s*\(\s*['"]([A-Z][A-Z0-9_]{1,})['"]|\$env:([A-Z][A-Z0-9_]{1,}))"#
 );
 
 pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
@@ -104,6 +120,21 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
     }
     if basename == "Cargo.toml" {
         cargo_package_facts(builder, source);
+    }
+    if basename == "go.mod" {
+        go_mod_facts(builder, source, &file);
+    }
+    if matches!(language.as_str(), "Systemd" | "INI") {
+        systemd_and_ini_facts(builder, source, &language, &file);
+    }
+    if language == "Dockerfile" {
+        dockerfile_facts(builder, source, &file);
+    }
+    if language == "Caddyfile" {
+        caddyfile_facts(builder, source);
+    }
+    if language == "Batch" {
+        batch_facts(builder, source, &file);
     }
     if basename == "Cargo.toml"
         || basename == "pyproject.toml"
@@ -158,6 +189,14 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                 builder.add_reference(&owner, &ev_name, "references", builder.span(line, line));
             }
         }
+        if language == "Go" {
+            for found in GO_HTTP.captures_iter(raw).filter(|m| code.contains(&m[2])) {
+                let verb = found.get(1).map_or("ANY", |m| m.as_str());
+                let owner = owner_at(builder, line);
+                let handler = (owner != file).then_some(owner.as_str());
+                builder.add_route(verb, &found[2], handler, line, line);
+            }
+        }
         if matches!(language.as_str(), "Prisma" | "GDScript") {
             let pattern = if language == "Prisma" {
                 &*PRISMA_MODEL
@@ -179,7 +218,7 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                 builder.add_reference(&file, &table, KIND_DATABASE, evidence.clone());
                 builder.add_reference(&file, &table, KIND_DATAFLOW, evidence);
             }
-        } else if is_script || matches!(language.as_str(), "Rust" | "C#") {
+        } else if is_script || matches!(language.as_str(), "Rust" | "C#" | "Go") {
             for literal in &row.strings {
                 if literal.value.len() < 10 || !looks_like_sql(&literal.value) {
                     continue;
@@ -229,7 +268,7 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                 }
             }
         }
-        if basename == "AndroidManifest.xml" || path.ends_with(".csproj") {
+        if basename == "AndroidManifest.xml" || path.ends_with(".csproj") || language == "XML" {
             for found in XML_REF.captures_iter(raw) {
                 let target = found[1].replace('\\', "/");
                 let kind = if path.ends_with(".csproj") {
@@ -238,6 +277,30 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                     KIND_ASSET
                 };
                 builder.add_reference(&file, &target, kind, builder.span(line, line));
+            }
+            if path.ends_with(".csproj") || path.ends_with(".props") {
+                for found in XML_PKG_REF.captures_iter(raw) {
+                    let mut meta = BTreeMap::new();
+                    if let Some(ver) = found.get(2) {
+                        meta.insert("version".into(), ver.as_str().into());
+                    }
+                    builder.add_external_dependency(
+                        &found[1],
+                        Some(&file),
+                        line,
+                        meta,
+                        "MSBuild PackageReference",
+                    );
+                }
+            } else if builder.nodes.len() < 65 {
+                if let Some(found) = XML_DEF_NAME.captures(raw) {
+                    if let Some(def_name) = found.get(1).or_else(|| found.get(2)) {
+                        let clean = def_name.as_str().trim();
+                        if !clean.is_empty() && clean.len() < 120 {
+                            add_once(builder, "config_key", clean, line);
+                        }
+                    }
+                }
             }
         }
         if path.ends_with(".gradle") || path.ends_with(".gradle.kts") {
@@ -250,18 +313,29 @@ pub fn extract(builder: &mut AnalysisBuilder, source: &str) {
                     "Gradle dependency declaration",
                 );
             }
+            if let Some(task_cap) = GRADLE_TASK.captures(code) {
+                if let Some(tname) = task_cap.get(1).or_else(|| task_cap.get(2)) {
+                    add_once(builder, "function", tname.as_str(), line);
+                }
+            }
         }
         if basename == "CMakeLists.txt" {
             for found in CMAKE_TARGET.captures_iter(code) {
                 builder.add_entry_point(&found[1], None, line, line);
             }
         }
-        if is_script || matches!(language.as_str(), "Rust" | "Java" | "Kotlin" | "C#") {
+        if is_script
+            || matches!(
+                language.as_str(),
+                "Rust" | "Java" | "Kotlin" | "C#" | "Go" | "Shell" | "PowerShell"
+            )
+        {
             for found in ENV_VAR.captures_iter(raw) {
                 if let Some(var_name) = found
                     .get(1)
                     .or_else(|| found.get(2))
                     .or_else(|| found.get(3))
+                    .or_else(|| found.get(4))
                 {
                     let key = var_name.as_str();
                     let existing = builder
@@ -372,6 +446,281 @@ fn strip_jsonc(source: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+fn go_mod_facts(builder: &mut AnalysisBuilder, source: &str, file: &str) {
+    let mut in_require = false;
+    for (idx, raw) in source.lines().enumerate() {
+        let line = idx as u32 + 1;
+        let code = raw.split("//").next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if let Some(rest) = code.strip_prefix("module ") {
+            let mod_name = rest.trim().trim_matches('"');
+            if !mod_name.is_empty() {
+                builder.set_file_metadata("go_module", mod_name);
+                add_once(builder, "config_key", mod_name, line);
+            }
+            continue;
+        }
+        if code.starts_with("require (") || code == "require(" {
+            in_require = true;
+            continue;
+        }
+        if in_require && code == ")" {
+            in_require = false;
+            continue;
+        }
+        let req_body = if in_require {
+            Some(code)
+        } else {
+            code.strip_prefix("require ").map(str::trim)
+        };
+        if let Some(req) = req_body {
+            let mut parts = req.split_whitespace();
+            if let Some(pkg) = parts.next() {
+                let pkg = pkg.trim_matches('"');
+                if !pkg.is_empty() && pkg.contains('/') {
+                    let mut meta = BTreeMap::new();
+                    if let Some(ver) = parts.next() {
+                        meta.insert("version".into(), ver.into());
+                    }
+                    builder.add_external_dependency(pkg, Some(file), line, meta, "go.mod require");
+                }
+            }
+        }
+    }
+}
+
+fn systemd_and_ini_facts(builder: &mut AnalysisBuilder, source: &str, language: &str, file: &str) {
+    let mut current_section = String::new();
+    let mut added_keys = 0usize;
+    for (idx, raw) in source.lines().enumerate() {
+        let line = idx as u32 + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 2 {
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            if language == "Systemd" || added_keys < 48 {
+                add_once(builder, "config_key", &current_section, line);
+                added_keys += 1;
+            }
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if language == "INI" && added_keys < 48 {
+            let qualified = if current_section.is_empty() {
+                key.to_string()
+            } else {
+                format!("{current_section}.{key}")
+            };
+            add_once(builder, "config_key", &qualified, line);
+            added_keys += 1;
+        }
+        if language != "Systemd" || val.is_empty() {
+            continue;
+        }
+        let evidence = builder.span(line, line);
+        if matches!(
+            key,
+            "ExecStart"
+                | "ExecStartPre"
+                | "ExecStartPost"
+                | "ExecReload"
+                | "ExecStop"
+                | "WorkingDirectory"
+                | "EnvironmentFile"
+        ) {
+            let cleaned_cmd = val.trim_start_matches(['-', '@', '+', '!', ':']);
+            for tok in cleaned_cmd.split_whitespace() {
+                let t = tok.trim_matches(['"', '\'']).trim_start_matches('-');
+                if t.is_empty() || (!t.contains('/') && !t.ends_with(".sh") && !t.ends_with(".py"))
+                {
+                    continue;
+                }
+                let leaf = t.rsplit('/').next().unwrap_or(t);
+                if matches!(
+                    leaf,
+                    "bash" | "sh" | "env" | "python" | "python3" | "systemctl" | "flock" | "nice"
+                ) {
+                    continue;
+                }
+                if key == "ExecStart" {
+                    builder.add_entry_point(leaf, None, line, line);
+                }
+                builder.add_reference(file, t, "references", evidence.clone());
+            }
+        } else if matches!(
+            key,
+            "Unit"
+                | "Requires"
+                | "Wants"
+                | "BindsTo"
+                | "PartOf"
+                | "After"
+                | "Before"
+                | "Triggers"
+                | "Sockets"
+        ) {
+            for unit in val.split_whitespace() {
+                if unit.contains('.') {
+                    builder.add_reference(file, unit, KIND_IMPORT, evidence.clone());
+                }
+            }
+        }
+    }
+}
+
+fn dockerfile_facts(builder: &mut AnalysisBuilder, source: &str, file: &str) {
+    for (idx, raw) in source.lines().enumerate() {
+        let line = idx as u32 + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(instr) = parts.next() else {
+            continue;
+        };
+        match instr.to_ascii_uppercase().as_str() {
+            "FROM" => {
+                let mut image = None;
+                let mut stage = None;
+                while let Some(tok) = parts.next() {
+                    if tok.starts_with("--") {
+                        continue;
+                    }
+                    if image.is_none() {
+                        image = Some(tok);
+                    } else if tok.eq_ignore_ascii_case("AS") {
+                        stage = parts.next();
+                        break;
+                    }
+                }
+                if let Some(img) = image.filter(|i| *i != "scratch") {
+                    builder.add_external_dependency(
+                        img,
+                        Some(file),
+                        line,
+                        BTreeMap::new(),
+                        "Docker base image",
+                    );
+                }
+                if let Some(st) = stage {
+                    add_once(builder, "module", st, line);
+                }
+            }
+            "COPY" | "ADD" => {
+                let args: Vec<&str> = parts
+                    .filter(|p| !p.starts_with("--"))
+                    .map(|p| p.trim_matches(['"', '\'', '[', ']', ',']))
+                    .collect();
+                if args.len() >= 2 {
+                    for src_arg in &args[..args.len() - 1] {
+                        if !src_arg.is_empty()
+                            && *src_arg != "."
+                            && !src_arg.contains('*')
+                            && !src_arg.starts_with('/')
+                        {
+                            builder.add_reference(
+                                file,
+                                src_arg,
+                                "references",
+                                builder.span(line, line),
+                            );
+                        }
+                    }
+                }
+            }
+            "ENTRYPOINT" | "CMD" => {
+                let rest = trimmed[instr.len()..].trim();
+                builder.add_entry_point(instr, None, line, line);
+                for tok in rest.split(|c: char| {
+                    c.is_whitespace() || matches!(c, '[' | ']' | '"' | '\'' | ',')
+                }) {
+                    if (tok.ends_with(".sh") || tok.ends_with(".py") || tok.contains('/'))
+                        && !matches!(tok, "/bin/sh" | "/bin/bash")
+                    {
+                        builder.add_reference(file, tok, "references", builder.span(line, line));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn caddyfile_facts(builder: &mut AnalysisBuilder, source: &str) {
+    for (idx, raw) in source.lines().enumerate() {
+        let line = idx as u32 + 1;
+        let code = raw.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.ends_with('{') && !raw.starts_with([' ', '\t']) {
+            let site = code.trim_end_matches('{').trim();
+            if !site.is_empty() && !site.starts_with('(') {
+                add_once(builder, "entry_point", site, line);
+            }
+        } else if let Some(rest) = code
+            .strip_prefix("handle_path ")
+            .or_else(|| code.strip_prefix("handle "))
+            .or_else(|| code.strip_prefix("route "))
+        {
+            let route_pat = rest.split_whitespace().next().unwrap_or("").trim();
+            if route_pat.starts_with('/') {
+                builder.add_route("ANY", route_pat, None, line, line);
+            }
+        }
+    }
+}
+
+fn batch_facts(builder: &mut AnalysisBuilder, source: &str, file: &str) {
+    for (idx, raw) in source.lines().enumerate() {
+        let line = idx as u32 + 1;
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty() || lower.starts_with("rem ") || trimmed.starts_with("::") {
+            continue;
+        }
+        if let Some(label) = trimmed.strip_prefix(':') {
+            let name = label.split_whitespace().next().unwrap_or("").trim();
+            if !name.is_empty()
+                && !name.eq_ignore_ascii_case("eof")
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                add_once(builder, "function", name, line);
+            }
+            continue;
+        }
+        for tok in trimmed.split_whitespace() {
+            let clean = tok
+                .trim_matches(['"', '\''])
+                .replace("%~dp0", "")
+                .replace('\\', "/");
+            let cl = clean.to_ascii_lowercase();
+            if cl.ends_with(".ps1")
+                || cl.ends_with(".sh")
+                || cl.ends_with(".py")
+                || cl.ends_with(".cmd")
+                || cl.ends_with(".bat")
+            {
+                builder.add_reference(file, &clean, "references", builder.span(line, line));
+            }
+        }
+    }
 }
 
 fn cargo_package_facts(builder: &mut AnalysisBuilder, source: &str) {
@@ -610,13 +959,18 @@ pub fn is_test_path(path: &str) -> bool {
         || leaf.contains(".test.")
         || leaf.contains(".spec.")
         || leaf.ends_with("_test.py")
+        || leaf.ends_with("_test.go")
         || leaf.ends_with("test.java")
+        || leaf.ends_with("tests.java")
+        || leaf.ends_with("test.kt")
+        || leaf.ends_with("test.cs")
         || leaf.ends_with("tests.cs")
 }
 
 fn is_entry_file(path: &str) -> bool {
     [
         "main.rs",
+        "main.go",
         "main.py",
         "__main__.py",
         "main.tsx",
@@ -642,13 +996,22 @@ fn looks_like_sql(text: &str) -> bool {
 fn comment_syntax(language: &str) -> CommentSyntax {
     match language {
         "Python" => CommentSyntax::HashAndTripleQuote,
-        "GDScript" | "YAML" | "TOML" | "Godot resource" => CommentSyntax::HashOnly,
+        "GDScript"
+        | "YAML"
+        | "TOML"
+        | "Godot resource"
+        | "Shell"
+        | "PowerShell"
+        | "Systemd"
+        | "INI"
+        | "Dockerfile"
+        | "Caddyfile" => CommentSyntax::HashOnly,
         "SQL" => CommentSyntax::SqlDashAndBlock,
         "Lua" => CommentSyntax::LuaDashAndBracket,
-        "HTML" => CommentSyntax::HtmlComment,
+        "HTML" | "XML" => CommentSyntax::HtmlComment,
         "CSS" => CommentSyntax::CssBlockOnly,
         "Prisma" => CommentSyntax::PrismaSlash,
-        "Markdown" | "Text" => CommentSyntax::None,
+        "Markdown" | "Text" | "Go Module" | "Batch" => CommentSyntax::None,
         _ => CommentSyntax::SlashAndBlock,
     }
 }

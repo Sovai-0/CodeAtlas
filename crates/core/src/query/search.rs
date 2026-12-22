@@ -943,27 +943,48 @@ pub(crate) fn search_hybrid(
     }
 
     // Normalize top score to [0.0 .. 1.0] scale for clean display & relevance cutoff
+    let has_strong_lexical = lexical_terms.values().any(|&terms| terms >= 2);
+    let mut files_with_symbols_stmt = db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM nodes WHERE path = ?1 AND kind NOT IN ('file', 'module') LIMIT 1)",
+    )?;
     if implementation_first {
         for (id, score) in &mut rrf_scores {
-            let is_exact = sources
-                .get(id)
-                .is_some_and(|signals| signals.contains("exact"));
+            let sigs = sources.get(id);
+            let is_exact = sigs.is_some_and(|signals| signals.contains("exact"));
             if is_exact {
                 continue;
+            }
+            let lex_count = lexical_terms.get(id).copied().unwrap_or(0);
+            let pure_sem = sigs.is_some_and(|s| s.len() == 1 && s.contains("sem"));
+            if has_strong_lexical && pure_sem && lex_count == 0 {
+                *score *= 0.38;
             }
             if let Some(node) = node_cache.get(id) {
                 if is_supporting_node(node) {
                     *score *= 0.30;
                 } else if matches!(node.kind.as_str(), "file" | "module") {
-                    *score *= if is_barrel_path(&node.span.path) {
-                        0.24
+                    if is_barrel_path(&node.span.path) {
+                        *score *= 0.24;
+                    } else if node.kind == "file" && lex_count >= 2 {
+                        let has_syms: bool = files_with_symbols_stmt
+                            .query_row([&node.span.path], |r| r.get(0))
+                            .unwrap_or(true);
+                        *score *= if has_syms { 0.42 } else { 0.85 };
                     } else {
-                        0.42
-                    };
+                        *score *= 0.42;
+                    }
                 } else if node.kind == "type"
                     && node.span.end_line <= node.span.start_line.saturating_add(2)
                 {
                     *score *= 0.58;
+                } else if node.kind == "method"
+                    && node.span.end_line <= node.span.start_line.saturating_add(1)
+                    && node
+                        .metadata
+                        .get("qualified_name")
+                        .is_some_and(|q| q == &format!("{}.{}", node.name, node.name))
+                {
+                    *score *= 0.55;
                 }
             }
         }
@@ -1056,14 +1077,23 @@ pub(crate) fn search_hybrid(
 
 pub(crate) fn frameworks_like_test(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    let leaf = lower.rsplit('/').next().unwrap_or(&lower);
     lower.starts_with("tests/")
         || lower.starts_with("__tests__/")
         || lower.contains(".test.")
         || lower.contains(".spec.")
         || lower.contains("/tests/")
         || lower.contains("/__tests__/")
-        || lower.ends_with("_test.py")
-        || lower.starts_with("test_")
+        || lower.contains("/e2e/")
+        || lower.contains("/gametest/")
+        || leaf.ends_with("_test.py")
+        || leaf.ends_with("_test.go")
+        || leaf.ends_with("test.java")
+        || leaf.ends_with("tests.java")
+        || leaf.ends_with("test.kt")
+        || leaf.ends_with("test.cs")
+        || leaf.ends_with("tests.cs")
+        || leaf.starts_with("test_")
 }
 
 pub(crate) fn is_test_term(word: &str) -> bool {

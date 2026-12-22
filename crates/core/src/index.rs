@@ -264,6 +264,7 @@ struct StoredFileMeta {
     size: u64,
     mtime_sec: i64,
     mtime_nsec: u32,
+    language: String,
 }
 
 struct DiscoveredFile {
@@ -346,6 +347,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     txn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
 
     let previous = last_change(&txn)?.unwrap_or_default();
+    let old = previous_files(&txn)?;
     let upgrade_analysis =
         previous.revision > 0 && previous.analyzer_version < atlas_engine::ANALYZER_VERSION;
     let needs_analysis = |path: &str| {
@@ -353,11 +355,19 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
             || (upgrade_analysis
                 && if previous.analyzer_version == 0 {
                     atlas_engine::uses_prisma_analysis(path)
-                } else {
+                } else if previous.analyzer_version == 1 {
                     atlas_engine::uses_v2_analysis(path)
+                        || atlas_engine::uses_v3_analysis(
+                            path,
+                            old.get(path).map(|m| m.language.as_str()),
+                        )
+                } else {
+                    atlas_engine::uses_v3_analysis(
+                        path,
+                        old.get(path).map(|m| m.language.as_str()),
+                    )
                 })
     };
-    let old = previous_files(&txn)?;
     let now_sec = now();
 
     job.report("scanning", 0, 0, "Checking project files");
@@ -578,7 +588,6 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
 
     // Incrementally embed only new/changed symbols with our bundled local ONNX INT8 model
     if config.semantic_search && semantic::is_semantic_available() {
-        job.report("indexing", total, total, "Updating semantic symbol vectors");
         let mut callees_by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for edge in &edges {
             if matches!(
@@ -593,8 +602,20 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                 }
             }
         }
-        change.embedded_symbols =
-            semantic::sync_symbol_vectors(&txn, &nodes, &callees_by_source, job.cancelled)?;
+        change.embedded_symbols = semantic::sync_symbol_vectors(
+            &txn,
+            &nodes,
+            &callees_by_source,
+            job.cancelled,
+            |done, total_pending| {
+                job.report(
+                    "embedding",
+                    done,
+                    total_pending,
+                    &format!("Embedding symbols ({done}/{total_pending})"),
+                );
+            },
+        )?;
     }
 
     change.files = analyses.len();
@@ -722,7 +743,8 @@ pub(crate) fn last_change(db: &Connection) -> Result<Option<Change>> {
 }
 
 fn previous_files(txn: &Transaction<'_>) -> Result<BTreeMap<String, StoredFileMeta>> {
-    let mut stmt = txn.prepare("SELECT path, hash, size, mtime_sec, mtime_nsec FROM files")?;
+    let mut stmt =
+        txn.prepare("SELECT path, hash, size, mtime_sec, mtime_nsec, language FROM files")?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -731,6 +753,7 @@ fn previous_files(txn: &Transaction<'_>) -> Result<BTreeMap<String, StoredFileMe
                 size: row.get::<_, i64>(2)?.max(0) as u64,
                 mtime_sec: row.get(3)?,
                 mtime_nsec: row.get::<_, i64>(4)?.max(0) as u32,
+                language: row.get(5)?,
             },
         ))
     })?;
@@ -991,7 +1014,12 @@ pub(crate) fn module_for(path: &str) -> &str {
     let mut segments = path.split('/');
     let first = segments.next().unwrap_or(".");
     match (first, segments.next(), segments.next()) {
-        ("src" | "apps" | "packages" | "crates" | "Assets" | "modules", Some(second), Some(_)) => {
+        (
+            "src" | "apps" | "packages" | "crates" | "Assets" | "modules" | "cmd" | "internal"
+            | "pkg",
+            Some(second),
+            Some(_),
+        ) => {
             if first == "src" && second == "modules" {
                 let offset = "src/modules/".len();
                 if let Some((name, _)) = path[offset..].split_once('/') {

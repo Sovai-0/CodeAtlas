@@ -41,12 +41,13 @@ export default function App() {
 
   useEffect(() => { refreshRecents(); }, [refreshRecents]);
 
+  const isBusyPhase = (p?: T.Phase) => p === "scanning" || p === "indexing" || p === "embedding";
   const anyRepoBusy = useMemo(
-    () => recent.some((r) => r.phase === "scanning" || r.phase === "indexing"),
+    () => recent.some((r) => isBusyPhase(r.phase)),
     [recent],
   );
   const watchingCount = useMemo(
-    () => recent.filter((r) => r.auto_update && (r.indexed || r.phase === "scanning" || r.phase === "indexing" || r.phase === "ready")).length,
+    () => recent.filter((r) => r.auto_update && (r.indexed || isBusyPhase(r.phase) || r.phase === "ready")).length,
     [recent],
   );
 
@@ -142,7 +143,7 @@ export default function App() {
   const phase = status?.phase;
   useEffect(() => {
     if (!root) return;
-    const busy = phase === "scanning" || phase === "indexing";
+    const busy = isBusyPhase(phase);
     let active = true;
     const poll = async () => {
       try {
@@ -183,7 +184,7 @@ export default function App() {
   }, [fail]);
 
   const pct = status && status.total > 0 ? Math.min(100, (status.current / status.total) * 100) : 0;
-  const busy = phase === "scanning" || phase === "indexing";
+  const busy = isBusyPhase(phase);
 
   return (
     <div className="app">
@@ -221,7 +222,7 @@ export default function App() {
             </div>
             {recent.length === 0 && <p className="muted">No repositories added yet.</p>}
             {recent.map((r) => {
-              const rBusy = r.phase === "scanning" || r.phase === "indexing";
+              const rBusy = isBusyPhase(r.phase);
               const dotClass = rBusy ? "busy" : r.phase === "error" ? "err" : (r.auto_update && r.indexed) ? "ok" : "off";
               return (
                 <div key={r.root}>
@@ -325,7 +326,7 @@ export default function App() {
               </div>
               <div className="repo-grid">
                 {recent.map((r) => {
-                  const rBusy = r.phase === "scanning" || r.phase === "indexing";
+                  const rBusy = isBusyPhase(r.phase);
                   const rPct = r.total && r.total > 0 ? Math.min(100, ((r.current ?? 0) / r.total) * 100) : 0;
                   const dotClass = rBusy ? "busy" : r.phase === "error" ? "err" : (r.auto_update && r.indexed) ? "ok" : "off";
                   const badgeText = rBusy

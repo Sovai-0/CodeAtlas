@@ -15,6 +15,12 @@ struct Lookup<'a> {
     rust_crates: BTreeMap<String, String>,
     /// TypeScript/JS path aliases: `(config_dir, alias_prefix, target_prefix)`
     ts_paths: Vec<(String, String, String)>,
+    /// Go modules from `go.mod`: `(mod_dir, module_path)`
+    go_modules: Vec<(String, String)>,
+    /// Go package directories: `dir -> Vec<go_file_path>`
+    go_pkg_dirs: BTreeMap<String, Vec<String>>,
+    /// Exact basename lookup for scripts/systemd units: `basename_lower -> Vec<path>`
+    by_basename: BTreeMap<String, Vec<&'a str>>,
 }
 
 pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>) {
@@ -28,11 +34,32 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
         reexports: BTreeMap::new(),
         rust_crates: BTreeMap::new(),
         ts_paths: Vec::new(),
+        go_modules: Vec::new(),
+        go_pkg_dirs: BTreeMap::new(),
+        by_basename: BTreeMap::new(),
     };
     for (path, analysis) in files {
         lookup.by_stem.entry(stem(path)).or_default().push(path);
+        let leaf = path.rsplit('/').next().unwrap_or(path);
+        lookup
+            .by_basename
+            .entry(leaf.to_ascii_lowercase())
+            .or_default()
+            .push(path);
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        if analysis.language == "Go" {
+            lookup
+                .go_pkg_dirs
+                .entry(dir.to_string())
+                .or_default()
+                .push(path.clone());
+        }
         if let Some(file_node) = analysis.nodes.first() {
+            if let Some(go_mod) = file_node.metadata.get("go_module") {
+                lookup
+                    .go_modules
+                    .push((dir.to_string(), go_mod.trim().to_string()));
+            }
             if let Some(crate_ident) = file_node.metadata.get("rust_crate") {
                 for entry_rel in ["src/lib.rs", "src/main.rs", "lib.rs", "main.rs"] {
                     let candidate = if dir.is_empty() {
@@ -121,7 +148,13 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
         let mut bindings: BTreeMap<&str, Vec<(&str, String)>> = BTreeMap::new();
         for reference in &analysis.references {
             if reference.kind == KIND_IMPORT {
-                if let Some(target) = lookup.module(path, &reference.query, &analysis.language) {
+                if analysis.language == "Go" {
+                    for target in lookup.go_package_files(&reference.query) {
+                        imported.insert(target);
+                    }
+                } else if let Some(target) =
+                    lookup.module(path, &reference.query, &analysis.language)
+                {
                     imported.insert(target);
                 }
             }
@@ -130,7 +163,11 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
                 if let (Some(module), Some(name), Some(alias)) =
                     (parts.next(), parts.next(), parts.next())
                 {
-                    if let Some(target) = lookup.module(path, module, &analysis.language) {
+                    if analysis.language == "Go" {
+                        for target in lookup.go_package_files(module) {
+                            bindings.entry(alias).or_default().push((name, target));
+                        }
+                    } else if let Some(target) = lookup.module(path, module, &analysis.language) {
                         bindings.entry(alias).or_default().push((name, target));
                     }
                 }
@@ -139,6 +176,23 @@ pub fn resolve(files: &BTreeMap<String, Analysis>) -> (Vec<Edge>, Vec<Reference>
         for reference in &analysis.references {
             if matches!(reference.kind.as_str(), "import_binding" | "reexport") {
                 continue;
+            }
+            if analysis.language == "Go" && reference.kind == KIND_IMPORT {
+                let targets = lookup.go_package_files(&reference.query);
+                if !targets.is_empty() {
+                    for target in targets {
+                        if target != *path {
+                            edges.push(edge(
+                                reference,
+                                file_id(&target),
+                                KIND_IMPORT,
+                                Confidence::Resolved,
+                                "Go module package import",
+                            ));
+                        }
+                    }
+                    continue;
+                }
             }
             let resolved = match reference.kind.as_str() {
                 KIND_IMPORT | KIND_ASSET => lookup
@@ -435,6 +489,13 @@ impl<'a> Lookup<'a> {
                 "Lua" => &["lua"],
                 "C#" => &["cs"],
                 "C" | "C++" => &["h", "hpp", "c", "cpp"],
+                "HLSL" | "GLSL" => &[
+                    "hlsl", "hlsli", "fx", "ush", "usf", "glsl", "vert", "frag", "vsh", "fsh",
+                    "comp", "shader", "h",
+                ],
+                "Shell" => &["sh", "bash", "zsh"],
+                "PowerShell" => &["ps1", "psm1", "psd1"],
+                "Go" => &["go"],
                 _ => &[
                     "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "json", "css", "md",
                 ],
@@ -452,7 +513,76 @@ impl<'a> Lookup<'a> {
                 }
             }
         }
-        unique(hits)
+        if let Some(exact) = unique(hits) {
+            return Some(exact);
+        }
+        // Fallback for Systemd units (`foo@bar.service` -> `deploy/foo@.service`, `ExecStart=/usr/.../control.sh` -> `deploy/control.sh`)
+        // and DevOps script references when the basename uniquely matches a repository file.
+        if matches!(
+            language,
+            "Systemd" | "Dockerfile" | "Shell" | "PowerShell" | "Batch"
+        ) {
+            let leaf = raw.rsplit('/').next().unwrap_or(&raw).to_ascii_lowercase();
+            if !leaf.is_empty() {
+                if let Some(found) = self
+                    .by_basename
+                    .get(&leaf)
+                    .and_then(|list| unique(list.iter().copied()))
+                {
+                    return Some(found.to_owned());
+                }
+                // Systemd template unit `personal-lab-gateway@demo.service` -> `personal-lab-gateway@.service`
+                if language == "Systemd" {
+                    if let Some((unit_prefix, rest)) = leaf.split_once('@') {
+                        if let Some((_, unit_ext)) = rest.rsplit_once('.') {
+                            let tmpl = format!("{unit_prefix}@.{unit_ext}");
+                            if let Some(found) = self
+                                .by_basename
+                                .get(&tmpl)
+                                .and_then(|list| unique(list.iter().copied()))
+                            {
+                                return Some(found.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn go_package_files(&self, import_path: &str) -> Vec<String> {
+        let raw = import_path.trim().trim_matches('"');
+        let mut best_match: Option<(usize, String)> = None;
+        for (mod_dir, mod_name) in &self.go_modules {
+            if raw == mod_name {
+                let cand = mod_dir.clone();
+                if best_match.as_ref().is_none_or(|(len, _)| mod_name.len() > *len) {
+                    best_match = Some((mod_name.len(), cand));
+                }
+            } else if let Some(sub) = raw.strip_prefix(&format!("{mod_name}/")) {
+                let cand = if mod_dir.is_empty() {
+                    normalize_logical_path(sub)
+                } else {
+                    normalize_logical_path(&format!("{mod_dir}/{sub}"))
+                };
+                if best_match.as_ref().is_none_or(|(len, _)| mod_name.len() > *len) {
+                    best_match = Some((mod_name.len(), cand));
+                }
+            }
+        }
+        let Some((_, pkg_dir)) = best_match else {
+            return Vec::new();
+        };
+        self.go_pkg_dirs
+            .get(&pkg_dir)
+            .map(|list| {
+                list.iter()
+                    .filter(|p| !is_test_path(p))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn symbol(
@@ -508,6 +638,46 @@ impl<'a> Lookup<'a> {
         if !local_matches.is_empty() {
             return unique(local_matches);
         }
+        // Same-directory package/namespace sibling resolution for Go, Java, Kotlin, and C#
+        if self.files.get(path).is_some_and(|a| {
+            matches!(a.language.as_str(), "Go" | "Java" | "Kotlin" | "C#")
+        }) {
+            let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+            let caller_is_test = is_test_path(path);
+            let mut pkg_matches = Vec::new();
+            for (sib_path, sib_analysis) in self.files {
+                let sib_dir = sib_path.rsplit_once('/').map_or("", |(d, _)| d);
+                if sib_dir != dir
+                    || sib_path == path
+                    || (!caller_is_test && is_test_path(sib_path))
+                {
+                    continue;
+                }
+                for node in &sib_analysis.nodes {
+                    if !symbol_matches_kind(&node.kind, kind) || node.name != tail {
+                        continue;
+                    }
+                    let qualified = node
+                        .metadata
+                        .get("qualified_name")
+                        .map_or(node.name.as_str(), String::as_str);
+                    let ok = if prefix.is_empty() {
+                        !qualified.contains('.')
+                            || enclosing
+                                .is_some_and(|owner| qualified == format!("{owner}.{tail}"))
+                    } else {
+                        qualified == format!("{prefix}.{tail}")
+                            || qualified.ends_with(&format!(".{prefix}.{tail}"))
+                    };
+                    if ok {
+                        pkg_matches.push(node);
+                    }
+                }
+            }
+            if let Some(hit) = unique(pkg_matches) {
+                return Some(hit);
+            }
+        }
         let lookup = if prefix.is_empty() { tail } else { prefix };
         if let Some(imports) = bindings.get(lookup) {
             let mut matches = Vec::new();
@@ -551,6 +721,15 @@ impl<'a> Lookup<'a> {
                     .extend(self.find_in_module_or_reexports(imp_file, tail, tail, false, kind, 0));
             }
             if let Some(hit) = unique(matches) {
+                return Some(hit);
+            }
+        }
+        if !prefix.is_empty()
+            && kind == KIND_CALL
+            && prefix.starts_with(char::is_uppercase)
+            && !prefix.contains('.')
+        {
+            if let Some(hit) = self.typed_method(path, &reference.query, imported) {
                 return Some(hit);
             }
         }
