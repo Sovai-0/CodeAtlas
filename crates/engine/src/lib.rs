@@ -32,8 +32,7 @@ pub fn uses_v3_analysis(path: &str, prev_language: Option<&str>) -> bool {
     }
     matches!(
         language(path, "").0,
-        "Go"
-            | "Go Module"
+        "Go" | "Go Module"
             | "Shell"
             | "PowerShell"
             | "HLSL"
@@ -115,9 +114,7 @@ fn language(path: &str, source: &str) -> (&'static str, Option<Language>) {
         }
         "html" | "htm" => ("HTML", tree_sitter_html::LANGUAGE),
         "css" | "scss" => ("CSS", tree_sitter_css::LANGUAGE),
-        "json" | "jsonc" | "asmdef" | "asmref" | "mcmeta" => {
-            ("JSON", tree_sitter_json::LANGUAGE)
-        }
+        "json" | "jsonc" | "asmdef" | "asmref" | "mcmeta" => ("JSON", tree_sitter_json::LANGUAGE),
         "yaml" | "yml" | "unity" | "prefab" | "asset" | "meta" => {
             ("YAML", tree_sitter_yaml::LANGUAGE)
         }

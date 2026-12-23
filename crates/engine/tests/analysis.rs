@@ -139,12 +139,7 @@ fn tree_sitter_parses_representative_syntax_for_each_language() {
             "HLSL",
             Some("PSMain"),
         ),
-        (
-            "fixture.vsh",
-            "void main() {}\n",
-            "GLSL",
-            Some("main"),
-        ),
+        ("fixture.vsh", "void main() {}\n", "GLSL", Some("main")),
         (
             "pack.mcmeta",
             "{\"pack\": {\"pack_format\": 34}}",
@@ -269,9 +264,9 @@ fn v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_rec
         //    typed receiver `svc: BookingService`, and frontend API wrapper + template URL
         ("tsconfig.json", "{\n  // comment\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": {\n      \"@booking/*\": [\"packages/booking/src/*\",],\n    },\n  }\n}\n"),
         ("packages/booking/src/service.ts", "export class BookingService {\n  cancelNow(token: string) { return token; }\n}\n"),
-        ("src/app/api/orders/cancel/route.ts", "import { BookingService } from '@booking/service';\nexport async function POST(svc: BookingService) {\n  return svc.cancelNow('tok');\n}\n"),
+        ("src/app/api/public/my-booking/cancel/route.ts", "import { BookingService } from '@booking/service';\nexport async function POST(svc: BookingService) {\n  return svc.cancelNow('tok');\n}\n"),
         ("src/components/api.ts", "export function apiPost(url: string) { return fetch(url); }\n"),
-        ("src/components/my-booking.tsx", "import { apiPost } from './api';\nexport function sendCancel(action: string) {\n  apiPost('/api/orders/cancel');\n  return fetch(`/api/orders/${action}`, { method: 'POST' });\n}\n"),
+        ("src/components/my-booking.tsx", "import { apiPost } from './api';\nexport function sendCancel(action: string) {\n  apiPost('/api/public/my-booking/cancel');\n  return fetch(`/api/public/my-booking/${action}`, { method: 'POST' });\n}\n"),
     ]);
     let (edges, _) = resolve(&files);
 
@@ -287,21 +282,21 @@ fn v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_rec
     // tsconfig `@booking/service` + typed parameter `svc: BookingService` -> `BookingService.cancelNow`
     assert!(
         edges.iter().any(|e| e.kind == "call"
-            && e.evidence.path == "src/app/api/orders/cancel/route.ts"
+            && e.evidence.path == "src/app/api/public/my-booking/cancel/route.ts"
             && e.target.contains("packages/booking/src/service.ts")
             && e.target.ends_with("BookingService.cancelNow")
             && e.confidence == Confidence::Inferred),
         "Missing typed receiver method edge: {edges:?}"
     );
 
-    // Frontend wrapper `apiPost('/api/orders/cancel')` AND template URL -> `route.ts`
+    // Frontend wrapper `apiPost('/api/public/my-booking/cancel')` AND template URL -> `route.ts`
     let ui_api_edges: Vec<_> = edges
         .iter()
         .filter(|e| {
             e.kind == "api_client"
                 && e.evidence.path == "src/components/my-booking.tsx"
                 && e.target
-                    .contains("src/app/api/orders/cancel/route.ts")
+                    .contains("src/app/api/public/my-booking/cancel/route.ts")
         })
         .collect();
     assert!(

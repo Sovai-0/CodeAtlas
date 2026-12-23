@@ -43,7 +43,8 @@ pub fn discover_model_dir() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Ok(raw_exe) = std::env::current_exe() {
+        let exe = raw_exe.canonicalize().unwrap_or(raw_exe);
         if let Some(exe_dir) = exe.parent() {
             for candidate in [
                 exe_dir.join("models").join(MODEL_FOLDER),
@@ -53,6 +54,12 @@ pub fn discover_model_dir() -> Option<PathBuf> {
                     .join("Resources")
                     .join("models")
                     .join(MODEL_FOLDER),
+                exe_dir.join("../lib/CodeAtlas/models").join(MODEL_FOLDER),
+                exe_dir
+                    .join("../lib/codeatlas-desktop/models")
+                    .join(MODEL_FOLDER),
+                PathBuf::from("/usr/lib/CodeAtlas/models").join(MODEL_FOLDER),
+                PathBuf::from("/usr/lib/codeatlas-desktop/models").join(MODEL_FOLDER),
                 // Dev / cargo test layout (`target/debug/deps/...` -> workspace root)
                 exe_dir.join("../../models").join(MODEL_FOLDER),
                 exe_dir.join("../../../models").join(MODEL_FOLDER),
@@ -63,11 +70,14 @@ pub fn discover_model_dir() -> Option<PathBuf> {
             }
         }
     }
-    let manifest_candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../models")
-        .join(MODEL_FOLDER);
-    if is_valid_model_dir(&manifest_candidate) {
-        return Some(manifest_candidate);
+    #[cfg(debug_assertions)]
+    {
+        let manifest_candidate = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../models")
+            .join(MODEL_FOLDER);
+        if is_valid_model_dir(&manifest_candidate) {
+            return Some(manifest_candidate);
+        }
     }
     None
 }

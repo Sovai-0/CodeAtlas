@@ -147,30 +147,167 @@ enum Command {
         max_tokens: usize,
     },
     InstallGuide {
+        /// Guide target: `agents` (AGENTS.md), `claude` (CLAUDE.md), `gemini` (GEMINI.md),
+        /// or with `--global`: `codex`, `claude`, `opencode`, `gemini`, `detected`, `all`.
+        #[arg(default_value = "agents")]
         target: String,
         #[arg(long, required = true)]
         confirm: bool,
+        /// Install into the agent's global user rules (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, etc.)
+        #[arg(long)]
+        global: bool,
+    },
+    /// Configure global MCP entries (`codeatlas serve`) for OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, or VS Code
+    Setup {
+        /// Target client: `detected` (default), `all`, `opencode`, `codex`, `claude`, `antigravity`, `cursor`, `windsurf`, `vscode`, `claude-desktop`
+        #[arg(long, default_value = "detected")]
+        client: String,
+        /// Preview which client configs would be updated without writing files
+        #[arg(long)]
+        dry_run: bool,
+        /// Also install the marked CodeAtlas workflow block into detected global agent instruction files
+        #[arg(long)]
+        global_guide: bool,
+        /// Also add the `codeatlas` CLI binary to your user PATH
+        #[arg(long)]
+        add_path: bool,
+    },
+    /// Check or add the `codeatlas` CLI binary to your user PATH
+    Path {
+        /// Add `codeatlas` to user PATH (Windows HKCU\Environment\Path or ~/.local/bin/codeatlas symlink)
+        #[arg(long)]
+        install: bool,
     },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    if matches!(args.command, Command::Serve) {
-        let explicit = args
-            .project
-            .as_deref()
-            .map(atlas_core::project_root)
-            .transpose()?;
-        return mcp::serve(explicit).await;
-    }
-    let root = atlas_core::project_root(args.project.as_deref().unwrap_or(Path::new(".")))?;
     let fmt = args.format.trim().to_ascii_lowercase();
     let want_acf = fmt == "acf" || fmt == "text";
 
+    match &args.command {
+        Command::Serve => {
+            let explicit = args
+                .project
+                .as_deref()
+                .map(atlas_core::project_root)
+                .transpose()?;
+            return mcp::serve(explicit).await;
+        }
+        Command::Setup {
+            client,
+            dry_run,
+            global_guide,
+            add_path,
+        } => {
+            let cli_bin = atlas_core::setup::resolve_cli_binary();
+            let clients = atlas_core::setup::configure_agent_clients(client, &cli_bin, *dry_run)?;
+            let guides = if *global_guide && !*dry_run {
+                let guide_target = if client.eq_ignore_ascii_case("all") {
+                    "all"
+                } else {
+                    "detected"
+                };
+                atlas_core::setup::install_global_agent_guide(guide_target)?
+            } else {
+                Vec::new()
+            };
+            let path_status = if *add_path && !*dry_run {
+                atlas_core::setup::install_cli_to_path(&cli_bin)?
+            } else {
+                atlas_core::setup::cli_path_status(&cli_bin)?
+            };
+            if want_acf {
+                let mut text = format!(
+                    "@atlas setup binary={} dry_run={}\n",
+                    cli_bin.display(),
+                    dry_run
+                );
+                for c in &clients {
+                    let state = if *dry_run {
+                        if c.configured {
+                            "already-configured"
+                        } else {
+                            "would-configure"
+                        }
+                    } else if c.updated {
+                        "updated"
+                    } else {
+                        "unchanged"
+                    };
+                    text.push_str(&format!("- {} [{}] -> {}\n", c.label, state, c.config_path));
+                }
+                for g in &guides {
+                    text.push_str(&format!(
+                        "- guide:{} [{}] -> {}\n",
+                        g.target,
+                        if g.updated { "updated" } else { "unchanged" },
+                        g.path
+                    ));
+                }
+                text.push_str(&format!(
+                    "- path [in_path={} updated={}] -> {}\n",
+                    path_status.in_path, path_status.updated, path_status.install_entry
+                ));
+                if let Some(hint) = &path_status.hint {
+                    text.push_str(&format!("  hint: {hint}\n"));
+                }
+                return print_raw(&text);
+            }
+            let payload = json!({
+                "binary": cli_bin.display().to_string(),
+                "dry_run": dry_run,
+                "clients": clients,
+                "global_guides": guides,
+                "path": path_status,
+            });
+            return print_json_value(&fmt, &payload);
+        }
+        Command::Path { install } => {
+            let cli_bin = atlas_core::setup::resolve_cli_binary();
+            let status = if *install {
+                atlas_core::setup::install_cli_to_path(&cli_bin)?
+            } else {
+                atlas_core::setup::cli_path_status(&cli_bin)?
+            };
+            if want_acf {
+                let mut text = format!(
+                    "@atlas path in_path={} updated={} entry={}\n",
+                    status.in_path, status.updated, status.install_entry
+                );
+                if let Some(hint) = &status.hint {
+                    text.push_str(&format!("hint: {hint}\n"));
+                }
+                return print_raw(&text);
+            }
+            return print_json_value(&fmt, &serde_json::to_value(status)?);
+        }
+        Command::InstallGuide {
+            target,
+            confirm,
+            global: true,
+        } => {
+            if !*confirm {
+                anyhow::bail!("Use --confirm to add the CodeAtlas block");
+            }
+            let installed = atlas_core::setup::install_global_agent_guide(target)?;
+            return print_json_value(&fmt, &serde_json::to_value(installed)?);
+        }
+        _ => {}
+    }
+
+    let root = atlas_core::project_root(args.project.as_deref().unwrap_or(Path::new(".")))?;
+
     let output = match args.command {
-        Command::Serve => unreachable!("handled above"),
-        Command::Index { rebuild } => serde_json::to_value(refresh(&root, rebuild, true)?)?,
+        Command::Serve | Command::Setup { .. } | Command::Path { .. } => {
+            unreachable!("handled above")
+        }
+        Command::Index { rebuild } => {
+            let change = refresh(&root, rebuild, true)?;
+            atlas_core::setup::register_cli_indexed_project(&root);
+            serde_json::to_value(change)?
+        }
         Command::Update => serde_json::to_value(refresh(&root, false, true)?)?,
         Command::Export => atlas_core::export_jsonl(&root)?,
         Command::Overview => serde_json::to_value(atlas_core::overview(&root)?)?,
@@ -391,20 +528,29 @@ async fn main() -> Result<()> {
             atlas_core::write_benchmark(&root, &report)?;
             report
         }
-        Command::InstallGuide { target, confirm } => {
+        Command::InstallGuide {
+            target,
+            confirm,
+            global: false,
+        } => {
             if !confirm {
                 anyhow::bail!("Use --confirm to add the CodeAtlas block");
             }
             serde_json::to_value(atlas_core::install_agent_guide(&root, &target)?)?
         }
+        Command::InstallGuide { global: true, .. } => unreachable!("handled above"),
     };
 
+    print_json_value(&fmt, &output)
+}
+
+fn print_json_value(fmt: &str, output: &Value) -> Result<()> {
     let mut stdout = io::stdout().lock();
     if fmt == "pretty" {
-        serde_json::to_writer_pretty(&mut stdout, &output)?;
+        serde_json::to_writer_pretty(&mut stdout, output)?;
     } else {
         // Compact single-line JSON by default to save agent tokens in CLI mode too!
-        serde_json::to_writer(&mut stdout, &output)?;
+        serde_json::to_writer(&mut stdout, output)?;
     }
     writeln!(stdout)?;
     Ok(())

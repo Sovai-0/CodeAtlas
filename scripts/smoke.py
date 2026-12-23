@@ -1,6 +1,7 @@
-"""Exercise the packaged CLI and the v0.2 7-tool MCP stdio protocol."""
+"""Exercise the packaged CLI and the 7-tool MCP stdio protocol."""
 
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -376,8 +377,51 @@ def verify_auto_workspace(binary, root):
         assert "beta.py" in body(hit_beta), hit_beta
 
 
+def verify_setup_and_global_guides(binary):
+    with tempfile.TemporaryDirectory(prefix="codeatlas-setup-smoke-") as tmp:
+        home = Path(tmp) / "home"
+        cfg = Path(tmp) / "cfg"
+        (home / ".config" / "opencode").mkdir(parents=True)
+        (home / ".codex").mkdir(parents=True)
+        (home / ".claude").mkdir(parents=True)
+        env = {
+            **os.environ,
+            "CODEATLAS_HOME_DIR": str(home),
+            "CODEATLAS_CONFIG_DIR": str(cfg),
+        }
+        dry = subprocess.run(
+            [str(binary), "setup", "--dry-run"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=True,
+            timeout=30,
+        )
+        dry_json = json.loads(dry.stdout)
+        assert dry_json["dry_run"] is True
+        assert {c["id"] for c in dry_json["clients"]} >= {"opencode", "codex", "claude"}, dry_json
+
+        live = subprocess.run(
+            [str(binary), "setup", "--global-guide"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            check=True,
+            timeout=30,
+        )
+        live_json = json.loads(live.stdout)
+        assert all(c["configured"] for c in live_json["clients"]), live_json
+        assert (home / ".config" / "opencode" / "opencode.json").is_file()
+        assert (home / ".codex" / "config.toml").is_file()
+        assert (home / ".claude.json").is_file()
+        assert "<!-- codeatlas:begin -->" in (home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
+
+
 def main():
     binary = Path(sys.argv[1]).resolve(strict=True)
+    verify_setup_and_global_guides(binary)
     with tempfile.TemporaryDirectory(prefix="codeatlas-smoke-") as directory:
         root = Path(directory)
         (root / "booking.py").write_text(

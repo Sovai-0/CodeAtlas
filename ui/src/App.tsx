@@ -26,6 +26,7 @@ export default function App() {
   const [focus, setFocus] = useState<{ id: string; kind: T.GraphKind } | null>(null);
   const [removingRoot, setRemovingRoot] = useState<string | null>(null);
   const [deleteDotAtlas, setDeleteDotAtlas] = useState(true);
+  const [showConnectModal, setShowConnectModal] = useState(false);
   const selection = useRef(0);
 
   const fail = useCallback((e: unknown) => setError(errMsg(e)), []);
@@ -200,6 +201,9 @@ export default function App() {
         {!root ? (
           <section>
             <button className="primary wide" onClick={() => void addWatchedRepos()}>+ Add repositories…</button>
+            <button className="wide" style={{ marginTop: 8 }} onClick={() => setShowConnectModal(true)}>
+              Connect Agents &amp; CLI
+            </button>
             <form className="project-path" onSubmit={(event) => {
               event.preventDefault();
               if (typedPath.trim()) {
@@ -291,7 +295,7 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
-            <GuideInstaller onError={fail} />
+            <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
         <div className="grow" />
@@ -310,7 +314,10 @@ export default function App() {
             <div className="empty">
               <h2>Watch &amp; index your repositories</h2>
               <p>Add one or multiple repositories (Ctrl+Click in the folder picker). All enabled repositories auto-index in the background while CodeAtlas runs or sits in the system tray.</p>
-              <button className="primary" onClick={() => void addWatchedRepos()}>+ Select repositories…</button>
+              <div className="row" style={{ justifyContent: "center" }}>
+                <button className="primary" onClick={() => void addWatchedRepos()}>+ Select repositories…</button>
+                <button onClick={() => setShowConnectModal(true)}>Connect Agents…</button>
+              </div>
             </div>
           ) : (
             <div className="scroll pad">
@@ -320,6 +327,7 @@ export default function App() {
                   <p className="muted">All enabled repositories stay watched simultaneously while CodeAtlas is running or minimized to the system tray. Open Codex directly in any indexed repository folder to start chatting.</p>
                 </div>
                 <div className="dash-actions">
+                  <button onClick={() => setShowConnectModal(true)}>Connect Agents</button>
                   <button onClick={() => api.updateAllProjects().then(() => refreshRecents()).catch(fail)}>Update all</button>
                   <button className="primary" onClick={() => void addWatchedRepos()}>+ Add repositories…</button>
                 </div>
@@ -405,6 +413,9 @@ export default function App() {
           </>
         )}
       </main>
+      {showConnectModal && (
+        <ConnectAgentsModal onClose={() => setShowConnectModal(false)} onError={fail} />
+      )}
     </div>
   );
 }
@@ -439,40 +450,226 @@ function Stats({ o }: { o: T.Overview }) {
   );
 }
 
-function GuideInstaller({ onError }: { onError: (e: unknown) => void }) {
+function GuideInstaller({ onError, onOpenConnect }: { onError: (e: unknown) => void; onOpenConnect: () => void }) {
+  const [scope, setScope] = useState<"project" | "global">("project");
   const [target, setTarget] = useState("agents");
-  const [res, setRes] = useState<T.GuideResult | null>(null);
+  const [res, setRes] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
-  const copyMcp = async (format: "json" | "toml") => {
+
+  const runInstall = async () => {
     try {
-      const cfg = await api.mcpConfig();
-      await navigator.clipboard.writeText(format === "json" ? cfg.json : cfg.toml);
-      setCopied(format === "json" ? "Copied JSON (AGY / Claude)" : "Copied TOML (Codex)");
-      setTimeout(() => setCopied(null), 2500);
-    } catch (e) { onError(e); }
+      if (scope === "project") {
+        const out = await api.installGuide(target);
+        setRes(`${out.updated ? "Updated" : "Unchanged"}: ${out.path}`);
+      } else {
+        const list = await api.installGlobalGuide(target);
+        setRes(list.map((g) => `${g.updated ? "Updated" : "Unchanged"}: ${g.path}`).join(" · ") || "No targets matched");
+      }
+    } catch (e) {
+      onError(e);
+    } finally {
+      setConfirm(false);
+    }
   };
+
   return (
     <div className="guide">
       <h4>Agent guide &amp; MCP</h4>
       <div className="row">
-        <select aria-label="Instruction file" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
-          <option value="agents">AGENTS.md</option><option value="claude">CLAUDE.md</option>
+        <select aria-label="Guide scope" value={scope} onChange={(e) => {
+          const nextScope = e.target.value as "project" | "global";
+          setScope(nextScope);
+          setTarget(nextScope === "project" ? "agents" : "detected");
+          setConfirm(false);
+        }}>
+          <option value="project">Project</option>
+          <option value="global">Global</option>
         </select>
-        <button onClick={() => setConfirm(true)}>Add block</button>
+        {scope === "project" ? (
+          <select aria-label="Instruction file" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
+            <option value="agents">AGENTS.md</option>
+            <option value="claude">CLAUDE.md</option>
+            <option value="gemini">GEMINI.md</option>
+          </select>
+        ) : (
+          <select aria-label="Global agent rules" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
+            <option value="detected">All detected</option>
+            <option value="codex">Codex</option>
+            <option value="claude">Claude Code</option>
+            <option value="opencode">OpenCode</option>
+            <option value="gemini">Antigravity</option>
+          </select>
+        )}
+      </div>
+      <div className="row">
+        <button onClick={() => setConfirm(true)}>Add guide block</button>
+        <button className="primary" onClick={onOpenConnect}>Connect MCP</button>
       </div>
       {confirm && <div className="guide-confirm">
-        <p className="muted">Append CodeAtlas instructions to {target.toUpperCase()}.md?</p>
-        <button className="primary" onClick={() => {
-          api.installGuide(target).then(setRes).catch(onError).finally(() => setConfirm(false));
-        }}>Confirm</button> <button onClick={() => setConfirm(false)}>Cancel</button>
+        <p className="muted">
+          {scope === "project"
+            ? `Insert marked CodeAtlas block into project ${target.toUpperCase()}.md?`
+            : `Insert marked CodeAtlas block into global (${target}) user instructions?`}
+        </p>
+        <button className="primary" onClick={() => void runInstall()}>Confirm</button>{" "}
+        <button onClick={() => setConfirm(false)}>Cancel</button>
       </div>}
-      {res && <p className="muted">{res.updated ? "Updated" : "Unchanged"}: {res.path}</p>}
-      <div className="row">
-        <button onClick={() => void copyMcp("json")} title="Copy MCP config for Antigravity or Claude Code">Copy MCP JSON</button>
-        <button onClick={() => void copyMcp("toml")} title="Copy MCP config for Codex">Copy Codex TOML</button>
+      {res && <p className="muted">{res}</p>}
+    </div>
+  );
+}
+
+function ConnectAgentsModal({ onClose, onError }: { onClose: () => void; onError: (e: unknown) => void }) {
+  const [info, setInfo] = useState<T.SetupOverview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    api.setupStatus().then(setInfo).catch(onError);
+  }, [onError]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3200);
+  };
+
+  const connect = async (client: string, label: string) => {
+    setBusy(true);
+    try {
+      const updated = await api.connectClients(client);
+      const changed = updated.filter((c) => c.updated).length;
+      flash(changed > 0 ? `Connected ${label} (${changed} updated)` : `${label} already up to date`);
+      load();
+    } catch (e) { onError(e); }
+    finally { setBusy(false); }
+  };
+
+  const addPath = async () => {
+    setBusy(true);
+    try {
+      const res = await api.addCliToPath();
+      flash(res.hint ?? (res.updated ? `Added to PATH: ${res.install_entry}` : "CLI is already in PATH"));
+      load();
+    } catch (e) { onError(e); }
+    finally { setBusy(false); }
+  };
+
+  const installGlobal = async (target: string, label: string) => {
+    setBusy(true);
+    try {
+      const res = await api.installGlobalGuide(target);
+      const count = res.filter((r) => r.updated).length;
+      flash(count > 0 ? `Updated ${count} global guide(s) (${label})` : `${label} global guide already current`);
+      load();
+    } catch (e) { onError(e); }
+    finally { setBusy(false); }
+  };
+
+  const copySnippet = async (client: T.AgentClientStatus) => {
+    try {
+      await navigator.clipboard.writeText(client.snippet);
+      flash(`Copied ${client.label} ${client.format.toUpperCase()} snippet`);
+    } catch (e) { onError(e); }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Connect MCP Agents">
+        <div className="modal-head">
+          <div>
+            <h3>Connect MCP Agents &amp; CLI</h3>
+            <p className="muted">One global <code>codeatlas serve</code> entry works across all your indexed repositories without hardcoding project paths.</p>
+          </div>
+          <button className="x" onClick={onClose} aria-label="Close">×</button>
+        </div>
+
+        {toast && <div className="toast-banner">{toast}</div>}
+
+        {!info ? (
+          <p className="muted">Inspecting local agent configurations…</p>
+        ) : (
+          <div className="modal-body">
+            <div className="setup-section">
+              <div className="setup-top">
+                <div>
+                  <b>CLI in Terminal PATH</b>
+                  <span className="muted block-span">{info.path.install_entry}</span>
+                </div>
+                <div className="repo-card-btns">
+                  <span className={`repo-badge ${info.path.in_path ? "ok" : "off"}`}>
+                    <i className={`mini-dot ${info.path.in_path ? "ok" : "off"}`} />
+                    {info.path.in_path ? "in PATH" : "not in PATH"}
+                  </span>
+                  <button disabled={busy} onClick={() => void addPath()}>
+                    {info.path.in_path ? "Verify PATH" : "Add CLI to PATH"}
+                  </button>
+                </div>
+              </div>
+              {info.path.hint && <p className="muted">{info.path.hint}</p>}
+            </div>
+
+            <div className="sec-head">
+              <h4>MCP Coding Agents</h4>
+              <button className="primary mini-btn" disabled={busy}
+                onClick={() => void connect("detected", "all detected agents")}>
+                Connect all detected
+              </button>
+            </div>
+            <div className="agent-list">
+              {info.clients.map((c) => (
+                <div className="agent-row" key={c.id}>
+                  <div className="agent-meta">
+                    <div className="recent-title">
+                      <i className={`mini-dot ${c.configured ? "ok" : c.detected ? "busy" : "off"}`} />
+                      <b>{c.label}</b>
+                      <span className="tag">{c.format.toUpperCase()}</span>
+                      <span className="muted">
+                        {c.configured ? "Connected" : c.detected ? "Detected" : "Not detected"}
+                      </span>
+                    </div>
+                    <span className="muted block-span">{c.config_path}</span>
+                  </div>
+                  <div className="repo-card-btns">
+                    <button onClick={() => void copySnippet(c)}>Copy</button>
+                    <button className={c.configured ? "" : "primary"} disabled={busy}
+                      onClick={() => void connect(c.id, c.label)}>
+                      {c.configured ? "Refresh" : "Connect"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="sec-head">
+              <h4>Global Agent Workflow Rules (optional)</h4>
+              <button className="mini-btn" disabled={busy}
+                onClick={() => void installGlobal("detected", "detected agents")}>
+                Add to all detected
+              </button>
+            </div>
+            <div className="agent-list">
+              {info.global_guides.map((g) => (
+                <div className="agent-row" key={g.id}>
+                  <div className="agent-meta">
+                    <div className="recent-title">
+                      <i className={`mini-dot ${g.installed ? "ok" : g.detected ? "busy" : "off"}`} />
+                      <b>{g.label}</b>
+                    </div>
+                    <span className="muted block-span">{g.path}</span>
+                  </div>
+                  <div className="repo-card-btns">
+                    <button disabled={busy} onClick={() => void installGlobal(g.id, g.label)}>
+                      {g.installed ? "Update block" : "Add block"}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
-      {copied && <p className="muted">{copied}</p>}
     </div>
   );
 }

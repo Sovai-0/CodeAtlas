@@ -4,7 +4,7 @@ values and can include activity from other chats.
 
 Usage:
   python scripts/compare_codex_sessions.py --limit 4
-  python scripts/compare_codex_sessions.py --cwd "saas-booking-monolith" --limit 4
+  python scripts/compare_codex_sessions.py --cwd "my-project" --limit 4
 """
 
 from __future__ import annotations

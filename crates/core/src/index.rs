@@ -362,10 +362,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                             old.get(path).map(|m| m.language.as_str()),
                         )
                 } else {
-                    atlas_engine::uses_v3_analysis(
-                        path,
-                        old.get(path).map(|m| m.language.as_str()),
-                    )
+                    atlas_engine::uses_v3_analysis(path, old.get(path).map(|m| m.language.as_str()))
                 })
     };
     let now_sec = now();

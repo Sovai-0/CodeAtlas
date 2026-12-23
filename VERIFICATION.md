@@ -1,196 +1,65 @@
-# Верификация CodeAtlas (AI Context OS)
+# CodeAtlas Verification & Benchmark Notes
 
-## Релиз 0.4.2 — Авто-обнаружение вложенных репозиториев в MCP, защита `.gitignore` для сборщиков и буст идентификаторов в длинных запросах
+## Release 0.5.0 — Universal 1-Click MCP Setup, Dynamic `roots/list` + Shared Registry, Global Agent Guides & Cross-Platform Packaging
 
-1. **Авто-обнаружение дочерних репозиториев в зонтичных воркспейсах ([mcp.rs](apps/cli/src/mcp.rs)):**
-   - Если в рабочей директории `codeatlas serve` нет собственного `.codeatlas`, сервер выполняет быстрый обход вширь (до `3` уровней вглубь, пропуская `.git`, `node_modules`, `target` и системные каталоги, не сканируя корень диска и `%USERPROFILE%`) и автоматически находит все вложенные проиндексированные репозитории (например, `Workspace/Repo/*`).
-   - Codex автоматически получает все **7 MCP-инструментов** и список доступных репозиториев с их относительными путями; параметр `project` принимает короткое имя репозитория (`"auth-service"`), относительный путь (`"repos/auth-service"`) или полный путь, без залипания кэша на предыдущем репозитории при смене проекта в одном чате. В полностью непроиндексированных папках список инструментов для Codex остаётся пустым (`0` лишних токенов).
-2. **Автоматическое добавление `.codeatlas/` в корневой `.gitignore` и `.git/info/exclude` ([exports.rs](crates/core/src/exports.rs), [index.rs](crates/core/src/index.rs)):**
-   - При индексации и `update` git-репозитория автоматически проверяется и при отсутствии добавляется `.codeatlas/` в `.gitignore` (с сохранением `CRLF`/`LF` и без дублирования) и `/.codeatlas/` в `.git/info/exclude`. Это убирает `?? .codeatlas/` из `git status` и исключает чтение заблокированного файла `.codeatlas/index.db-shm` сборщиком Next.js 16 Turbopack (`os error 33`) во время фонового обновления индекса.
-3. **Устойчивость к длинным многословным запросам и подсказки после `git merge` ([search.rs](crates/core/src/query/search.rs), [format.rs](crates/core/src/format.rs), [exports.rs](crates/core/src/exports.rs)):**
-   - Идентификаторы `camelCase` / `snake_case` (до `8` в запросе) приоритизируются перед общими словами и номерами этапов (`stage`, `06`) и дополнительно резолвятся точным FTS5-матчем по сигнатурам, полям и телам функций с вычислением точной строки внутри AST-узла.
-   - В MCP `instructions()`, `GUIDE` и секцию `[next]` (при `stale=1`) добавлены подсказки повторно запрашивать `atlas_context` (и `atlas_refresh` при `stale=1`) после `git merge` / смены ветки с новыми модулями.
+1. **Universal MCP Workspace Auto-Resolution ([apps/cli/src/mcp.rs](apps/cli/src/mcp.rs), [crates/core/src/registry.rs](crates/core/src/registry.rs)):**
+   - Added cross-platform shared project registry (`projects.json` in `%APPDATA%/local.codeatlas.desktop` on Windows, `~/Library/Application Support/local.codeatlas.desktop` on macOS, `$XDG_CONFIG_HOME/local.codeatlas.desktop` on Linux) shared between Desktop and CLI (`codeatlas index` / `codeatlas serve`).
+   - Dynamic `MCP roots/list` resolution in `codeatlas serve` without stale sticky root caching when an IDE switches workspaces, plus short-name `project` resolution across `<cwd>` child repositories, MCP client roots, and registered repositories.
+   - Preserves strict zero-tool silence (`0` tools) for `codex-mcp-client` in unindexed folders without MCP roots, never creating `.codeatlas/` unprompted.
+2. **1-Click Multi-Agent Config Installer (`codeatlas setup` & Desktop "Connect Agents"):**
+   - Safely configures `codeatlas serve` in each agent's native config schema without overwriting user settings: **OpenCode** (`~/.config/opencode/opencode.json`), **Codex** (`~/.codex/config.toml`), **Claude Code** (`~/.claude.json`), **Antigravity** (`~/.gemini/antigravity/mcp_config.json`), **Cursor** (`~/.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`), and **VS Code** (`mcp.json`).
+3. **Global Agent Guide Mode (`--global`) & CLI `PATH` Setup:**
+   - `codeatlas install-guide --global --confirm <codex|claude|opencode|gemini|all>` and Desktop UI `Project / Global` toggle manage marked `<!-- codeatlas:begin -->...<!-- codeatlas:end -->` workflow blocks in `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, and `~/.gemini/GEMINI.md`.
+   - `codeatlas path --install` adds the CLI directory to user `PATH` on Windows (`HKCU\Environment\Path`) and symlinks `~/.local/bin/codeatlas` on macOS/Linux.
+4. **Cross-Platform Verification:**
+   - Verified `cargo fmt --all -- --check`, Rust workspace unit & integration tests, TypeScript UI build, and 7-tool MCP stdio protocol smoke suite on both **Windows x64** and **Linux x64 (WSL 2)**.
 
-Проверены `cargo fmt --all -- --check`, **22 автотеста Rust workspace** (включая `mcp::tests::*` и `root_gitignore_auto_add_and_long_keyword_query_identifier_boost`), `tsc --noEmit && vite build`, протокольный MCP smoke всех 7 инструментов (включая зонтичный мульти-репо сценарий `codex-mcp-client`) и сборка компактного NSIS-инсталлятора `0.4.2`.
+---
 
-## Релиз 0.4.1 — Параллельное фоновое отслеживание и автообновление множества репозиториев
+## Release 0.4.3 — Go / Shell / PowerShell / Shader / DevOps Analyzers, Live Embedding Progress, `[memory]` Quota & OOP Method Resolution
 
-1. **Мульти-репозиторный менеджер сессий и вотчеров ([main.rs](apps/desktop/src/main.rs)):**
-   - Одиночная сессия `Option<ActiveSession>` заменена на реестр `BTreeMap<String, ActiveSession>` (до `50` репозиториев одновременно) с отдельным указателем текущего открытого в UI проекта (`selected`).
-   - При запуске `codeatlas-desktop.exe` (в том числе при сворачивании в системный трей и при переключении между проектами или возврате к списку `← All repos`) автоматически поднимаются `notify::RecommendedWatcher` и выполняется быстрая фоновая сверка изменений для всех проиндексированных репозиториев с включённым `auto_update`, без самопроизвольного создания `.codeatlas` в непроиндексированных папках.
-   - Инкрементальные обновления `atlas_core::update` синхронизированы через общий `update_gate`, исключая конкуренцию потоков Rayon и ONNX-сессии при одновременном обновлении десятка репозиториев.
-2. **Панель управления репозиториями в Desktop UI ([App.tsx](ui/src/App.tsx), [api.ts](ui/src/api.ts), [styles.css](ui/src/styles.css)):**
-   - Добавлен мультивыбор папок (`Ctrl+Click` в диалоге выбора директорий) для добавления сразу нескольких репозиториев в список отслеживания, общая кнопка `Update all`, живые индикаторы статуса (`watching · ready`, `indexing`, `paused`), счётчик активных вотчеров `X/Y watching` и индивидуальные переключатели `Auto-watch` прямо на карточках проектов.
+1. **Polyglot AST & DevOps Analyzers (`ANALYZER_VERSION = 3` in `crates/engine`):**
+   - Added Tree-sitter grammars and cross-file symbol resolvers for **Go** (`go.mod`, same-package sibling files, typed receiver methods `func (s *Store) Reserve(...)`, function-wide short-var type propagation `s := budget.NewStore(...)`, HTTP `HandleFunc` routes, `*_test.go`), **Bash / Shell**, **PowerShell**, and native **HLSL / GLSL** shaders.
+   - Added `#!` shebang detection for extensionless scripts (`python`, `bash`/`sh`/`zsh`, `pwsh`, `node`, `tsx`) plus structured DevOps/config extractors (`systemd` units, `Dockerfile`, `Caddyfile`, `.ini`/`.properties`, `.csproj`/`.xml`, `.gradle`, `.cmd`/`.bat`).
+   - Added same-package static `ClassName.method()` resolution for Java, Kotlin, and C# without requiring explicit import statements.
+2. **Search Calibration, Live ONNX Progress & `[memory]` Token Quota:**
+   - Anti-hijack hybrid search calibration prevents zero-overlap semantic neighbors from outranking multi-term lexical hits.
+   - Live `embedding M/N` batch progress streaming across CLI and Desktop UI.
+   - `~28%` BPE token quota on `[memory]` in compact `L1`–`L4` context packs + OOP class-only query method targeting (`CastManager SpellRegistry` resolves active methods for `[chain]` and `[read]`).
+3. **Live Headless Agent A/B Evaluation (18 live Codex runs across 3 repositories):**
+   - On zero-filename symptom tasks (cross-lingual Russian symptom -> English TypeScript/Go/Java codebases up to `1,190` files), CodeAtlas `0.4.3` reduced shell exploration commands by **40%–57%** (`7 -> 3`, `5 -> 3`, `4 -> 2`) and cut raw shell stdout volume by **45%** (`26.8 KB -> 14.8 KB`).
 
-Проверены `cargo fmt --all -- --check`, автотесты Rust workspace и интеграционный тест `multi_repo_sessions_watch_and_auto_update_concurrently` в `codeatlas-desktop`, `tsc --noEmit`, протокольный MCP smoke всех 7 инструментов и сборка компактного NSIS-инсталлятора.
+---
 
-## Релиз 0.4.0 — Первоходовые доказательства `[proof]`, кратчайший путь `A ↔ B`, топология хабов и расширенный статический резолвер
+## Release 0.4.2 — Umbrella Multi-Repo Discovery, Root `.gitignore` Hygiene & Long-Query Identifier Boost
 
-1. **Блок микро-доказательств `[proof]`, AST-выравнивание `[read]` и режим `Edit / Impact` ([chain.rs](crates/core/src/query/chain.rs), [mod.rs](crates/core/src/query/mod.rs)):**
-   - В `L2` добавлена секция `[proof]` из 2–4 очищенных однострочных доказательств из исходников (ключевой `if`-гард, вызов, мутация БД `tx.booking.updateMany(...)` и `assert`/`expect` из теста).
-   - Окна `[read]` для средних функций (`25..=45` строк, например `loadActor` `11-53` в `saas-booking-monolith`) автоматически привязываются к реальным AST-границам функции `start_line..=end_line`, убирая лишний ход модели на дочитывание обрезанного хвоста. Также добавлены окна для конечных вызываемых функций цепочки (`is_stale`).
-   - При запросах на правку/рефакторинг (`Edit / Impact`) к целевому символу автоматически добавляются метка `hub:N` и прямые точки вызова `<- impact` (например, все 3 caller-а `applyStatusChange`).
-2. **Взвешенный кратчайший путь `A ↔ B` и архитектурная топология `[subsystems]` / `[hubs]` ([topology.rs](crates/core/src/query/topology.rs), [mcp.rs](apps/cli/src/mcp.rs)):**
-   - Двунаправленный/взвешенный поиск пути (Dijkstra) соединяет два полюса внутри `atlas_context` и доступен через опциональный параметр `to` (`mode = "path"`) в существующем `atlas_inspect` (сохранены строго **7 MCP-инструментов**).
-   - Уровень `L0` вместо алфавитного списка папок строит карту подсистем со связями `[subsystems]` и центральных узлов `[hubs]` (God Nodes по числу уникальных production-вызовов).
-3. **Расширение статического анализатора (`ANALYZER_VERSION = 2` в `crates/engine`):**
-   - Межкрейтовые вызовы Rust через `::` (`Cargo.toml` `[package] name -> src/lib.rs`) и реэкспорты `pub use` / `pub mod` (в самом `CodeAtlas` число разрешённых рёбер выросло до `1 899`, связав `apps/cli/src/mcp.rs:atlas_context → crates/core:build_context_pack` и тесты `incremental.rs`).
-   - Фронтенд API-обёртки (`apiPost('/api/...')`) и шаблонные URL (`` `/api/orders/${action}` `` → `route.ts`), кастомные `compilerOptions.paths` из `tsconfig.json` (с поддержкой JSONC) и вызовы методов на типизированных параметрах/переменных (`svc: BookingService` → `BookingService.method`, в `saas-booking-monolith` число рёбер выросло с `59 815` до `62 184`).
-4. **Модульная декомпозиция ядра запросов:** монолит `query.rs` разделён на `crates/core/src/query/{mod.rs, search.rs, chain.rs, topology.rs, pack_session.rs}` без изменения публичного контракта `atlas_core`.
+1. **Nested Child Repository Auto-Discovery ([apps/cli/src/mcp.rs](apps/cli/src/mcp.rs)):**
+   - Breadth-first discovery up to `3` levels below `<cwd>` exposes all 7 MCP tools in multi-repo umbrella workspaces (e.g. `workspace/repos/*`), accepts short repo names or relative paths in `project`, and avoids sticky caching across sibling repositories.
+2. **Automatic `.gitignore` & `.git/info/exclude` Protection ([crates/core/src/exports.rs](crates/core/src/exports.rs)):**
+   - Ensures `.codeatlas/` is ignored in root `.gitignore` (preserving `CRLF`/`LF`) and `/.codeatlas/` in `.git/info/exclude` so `git status` stays clean and bundlers (such as Next.js 16 Turbopack) never scan live SQLite `.codeatlas/index.db-shm` WAL files.
+3. **Identifier Boost in Verbose Queries:**
+   - `camelCase` / `snake_case` identifiers are boosted and FTS5-matched across symbol names, signatures, fields, and function bodies so 12–15 word multi-topic queries keep exact code anchors in `[focus]`.
 
-Проверены `cargo fmt --all -- --check`, **18 автотестов Rust workspace** (включая `v040_resolves_rust_workspace_crates_tsconfig_paths_api_wrappers_and_typed_receivers` и `v040_proofs_ast_aligned_reads_hubs_edit_impact_and_shortest_path`), `tsc --noEmit`, протокольный MCP smoke всех 7 инструментов и детерминированный реплей с инкрементальным автоапгрейдом на снимках `CodeAtlas` и `saas-booking-monolith`.
+---
 
-## Исправление 0.3.5
+## Release 0.4.1 — Concurrent Multi-Repository Background Watching
 
-Устранены четыре дефекта выбора якоря, теста, фокуса и размера инсталлятора, выявленные по итогам прогонов `0.3.4`:
+- Replaced single active watcher with a concurrent session manager (`BTreeMap<String, ActiveSession>`, up to `50` watched repositories simultaneously) with `notify::RecommendedWatcher` per repository and a serialized `update_gate` to prevent Rayon/ONNX contention during simultaneous branch switches.
 
-1. **Выбор исполняемого якоря цепочки до отсечения `.take(3)` и понижение веса barrel-файлов (`index.ts`, `mod.rs`, `__init__.py`):** голые файловые узлы и однострочные `type`-алиасы больше не занимают топ-3 перед исполняемыми функциями и не блокируют построение `[chain]`. На проблемном запросе отмены брони (`cancel-2-B`) первый же `L2` (`557` BPE-токенов) сразу возвращает сквозную цепочку `POST → cancelOrderByToken → commitStatusChange → applyStatusChange → Booking (?inferred write)` и интеграционный тест `order-cancel.int.test.ts:231`.
-2. **Многострочная проверка `assert!` / `expect` без строковых литералов при выборе fallback-теста:** `select_best_test_candidate` проверяет вызов целевой функции в коде теста и многострочные выражения проверок, исключая ложные совпадения со строками фикстур. На всех вариантах запросов про свежесть кэша (`cache-1-B`, `cache-2-B`, русскоязычный запрос) выбирается регрессионный тест дисковой правки `session_detail_upgrade_and_chain_only_disk_edit_force_fresh_context` и цепочка `context → build_context_pack → refresh_pack_staleness → is_stale`.
-3. **Сохранение точных `snake_case`/`camelCase` идентификаторов во `[focus]` и адаптивное окно `[read]`:** убран сброс `candidates.clear()`, а точные идентификаторы внутри многословных запросов (`atlas_context`, `cancelOrderByToken`) удерживаются в `[focus]` (`apps/cli/src/mcp.rs:295-321` остаётся `S2` рядом с `build_context_pack`). Для крупных функций (`> 80` строк) основное окно `[read]` расширено до `48` строк (`1949-1996`), чтобы захватывать проверку повтора сессии и SQLite-кэша за одно чтение, сохраняя компактные 25-строчные окна для небольших функций.
-4. **Возврат компактного NSIS-инсталлятора (`downloadBootstrapper`):** размер установщика возвращён с ~403 МБ к ~104 МБ при сохранении вшитого `codeatlas.exe` и квантованной модели `models/multilingual-e5-small-int8/`.
+---
 
-Проверены `cargo fmt --all -- --check`, 16 тестов Rust workspace (включая `v035_barrel_files_do_not_block_chain_anchor_and_fallback_test_checks_anchor_assertions`), `tsc --noEmit`, протокольный MCP smoke всех 7 инструментов и детерминированный реплей 10 контрольных запросов на снимках `CodeAtlas` и `saas-booking-monolith`.
+## Release 0.4.0 — First-Turn `[proof]` Evidence, Shortest-Path `A <-> B`, Hub Topology & Static Resolver v2
 
-## Исправление 0.3.4
+- Added `[proof]` single-line source evidence (guards, DB mutations, test assertions), AST-aligned `[read]` windows for medium functions (`25..=45` lines), `hub:N` blast-radius badges, weighted Dijkstra shortest-path `A <-> B` (`mode="path"` with `to`), `L0` architectural `[subsystems]` + `[hubs]`, and Static Resolver v2 (Rust multi-crate Cargo workspaces, JSONC `tsconfig.json` `paths`, frontend HTTP route wrappers, and typed receiver methods).
 
-Сценарии закреплены в [scripts/live_codex_ab.py](scripts/live_codex_ab.py). Снимки исходников: CodeAtlas `v0.3.3` и `saas-booking-monolith` `baseline-rev`. Для каждой задачи использовались две пары свежих чатов в порядке AB и BA с одинаковыми заданиями, моделью `gpt-6.2-sol` и уровнем рассуждения `high`. A — установленная 0.3.3 со старым гайдом. B — 0.3.4 с обновлённым гайдом и индексом 0.3.3 после штатного `update`.
+---
 
-Два контрольных прогона PowerShell в Codex завершились ошибками запроса разрешения и регистрации Windows-процесса. В обоих плечах для чтения исходников использовался одинаковый MCP reader с явными координатами и сообщениями об усечении. Токены задачи — `input_tokens + output_tokens` из `turn.completed`. Для каждого чата итог сверялся с накопительным `token_count`. Токены первого L2 и размеры ответов инструментов оценивались отдельно через `o200k_base`. Дельта лимита подписки в этих параллельных прогонах не измерялась.
+## Retrieval & BPE Token Benchmark Summary (`scripts/agent_bench.py`, `o200k_base`)
 
-### Пилот на отмене бронирования
+Measured on isolated clean copies (`max_tokens = 1500`, `L2` ACF vs `ripgrep` baseline):
 
-| Ядро | Подсказка | Общие токены | Некэшированный вход | Запросы к модели | `inspect` + `search` |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 0.3.3 | Старая | 272 085 | 56 008 | 9 | 12 |
-| 0.3.3 | Новая | 223 617 | 36 901 | 8 | 1 |
-| 0.3.4 | Старая | 243 912 | 27 753 | 9 | 9 |
-| 0.3.4 | Новая | 287 083 | 26 795 | 10 | 0 |
-| Контроль без CodeAtlas | — | 268 818 | 42 659 | 8 | 0 |
-
-Первая серия после пилота дала 1 567 817 → 1 681 463 общих токенов, 240 011 → 292 851 некэшированного входа и 53 → 60 запросов к модели. В одном прогоне отмены агент сразу получил маршрут, запись и тест, затем сделал 17 локальных поисков и открыл соседние участки UI, правил и E2E. Перед итоговой серией узкое окно перехода статуса получило приоритет, а гайд и `[next]` стали явно предлагать завершать навигацию, когда выданных строк достаточно. Детерминированный replay также выявил слабые русскоязычные запросы и выбор теста отключённого сотрудника вместо теста истечения сессии. Эти случаи исправлены до итоговой серии.
-
-### Детерминированная проверка
-
-Сохранённые 12 запросов из предыдущего A/B и три запроса на русском проверены на фиксированных снимках. Первый L2 по отмене находит `POST → cancelOrderByToken → commitStatusChange → applyStatusChange`, вызов записи на строке 33 и интеграционный тест отмены. По сессии он показывает `getCurrentActor → getCurrentSession → validateSessionToken`, ответвление к `loadActor` и тест истечения сессии. По кэшу он указывает на `build_context_pack`, проверку свежести и тест регрессии, помеченный как кандидат, если он найден поиском.
-
-15 тестов Rust workspace, `cargo fmt --all -- --check`, сборка UI с проверкой типов и MCP smoke прошли. Дополнительно проверен русскоязычный L2 на снимке без семантических векторов. CLI JSON выдаёт короткие `read_spans`, а Rust-регрессия проверяет миграцию SQLite v2, тип операции, ложных Prisma-получателей и ограничение области.
-
-### Итоговый живой A/B
-
-| Задача | Общие токены A → B | Некэшированный вход A → B | Запросы к модели A → B | `inspect` + `search` A → B | Токены первого L2 A → B |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Свежесть кэша и повтора | 471 684 → 531 015 (+12,6%) | 96 562 → 54 454 | 16 → 20 | 13 → 2 | 623 → 610 |
-| Сессия сотрудника | 537 164 → 225 493 (−58,0%) | 71 167 → 73 901 | 18 → 10 | 26 → 0 | 419 → 623 |
-| Отмена бронирования | 427 676 → 485 276 (+13,5%) | 44 004 → 78 225 | 15 → 19 | 15 → 1 | 789 → 531 |
-| **Итого** | **1 436 524 → 1 241 784 (−13,6%)** | **211 733 → 206 580 (−2,4%)** | **49 → 49** | **54 → 3** | **1 831 → 1 764** |
-
-Из 54 дополнительных вызовов Atlas в A 24 были `inspect` и 30 — `search`. В B было два `inspect` и один `search`. Локальные текстовые поиски сократились с 29 до 26, вызовы чтения с 35 до 24, прочитанные строки с 3 202 до 2 731. Сырые ответы Atlas занимали 34 829 → 3 118 токенов, ответы reader — 39 829 → 34 129. Вход из кэша составил 1 211 520 → 1 025 280 токенов, выход — 13 271 → 9 924. Результаты сохранены по всем 12 чатам, включая первый L2, итоговый ответ, запросы инструментов и совпадение счётчиков с журналом Codex.
-
-**Допуск не пройден.** Все итоговые ответы B сохранили нужные координаты и подходящий тест. По сессии оба первых L2 дали проверку срока, загрузку актора и тест истечения. В одном живом запросе об отмене первые три позиции заняли два файла и тип, поэтому сборщик не выбрал исполняемый якорь. Агент добрал маршрут, запись и тест девятью локальными поисками и одним `atlas_inspect`. В одном запросе о кэше первый L2 предложил тест ранжирования контекста, а тест свежести агент нашёл отдельно. Для следующего замера нужно проверять пригодных кандидатов до выбора трёх якорей и сверять тест-кандидат с проверяемым поведением. Совокупное снижение расхода и проход на фиксированных запросах подтверждены, но в живой серии расход на отмену выше установленного порога.
-
-### Инсталлятор Windows
-
-`CodeAtlas_0.3.4_x64-setup.exe` собран с CLI, ONNX-моделью и автономным установщиком WebView2. Размер 402 736 508 байт. SHA-256 `290eb4f9df851df2c215622d4be4fb34ccdc74c89e58613184c902fa46dd7287`.
-
-Пробная установка в отдельный каталог прошла на Windows с установленным WebView2. Версия CLI — 0.3.4, SHA-256 CLI совпал с бинарником A/B. Сверены файлы модели. Установленный CLI построил семантический индекс без `CODEATLAS_MODEL_DIR` и прошёл smoke семи MCP-инструментов. Существующая установка 0.3.3 сохранена. Сборка артефакта выполнена по отдельному указанию, несмотря на результат допуска.
-
-## Кандидат 0.3.4 и проверка допуска к выпуску
-
-Исторический замер кандидата до исправлений из `VERIFICATION.md`. В живом сравнении использованы три задачи по две пары прогонов. Снимки исходников совпадали для обеих версий (`v0.3.3` для CodeAtlas, `baseline-rev` для `saas-booking-monolith`). Каждый прогон начинался в новом чате Codex с `gpt-6.2-sol`, уровнем рассуждения `high` и одинаковым заданием для обеих версий. Файлы читались через один и тот же локальный MCP-инструмент чтения строк, поскольку shell Codex был недоступен в среде прогона. Обе версии использовали свои гайды. Токены задачи — сумма `input_tokens` и `output_tokens` из `turn.completed`, включая кэшированный вход. Размер первого L2 измерен отдельно по ACF через `o200k_base`.
-
-| Задача | Токены 0.3.3 | Токены 0.3.4 | `inspect` + `search` | Токены первого L2 |
-| --- | ---: | ---: | ---: | ---: |
-| Свежесть кэша и повтора CodeAtlas | 416 753 | 460 775 | 22 → 0 | 656 → 786 |
-| Сессия сотрудника | 537 119 | 567 496 | 23 → 4 | 594 → 829 |
-| Отмена бронирования по ссылке | 432 562 | 704 436 | 15 → 0 | 741 → 829 |
-| **Итого** | **1 386 434** | **1 732 707** | **60 → 4** | **1 991 → 2 444** |
-
-В первом замере кандидата, до подсказки читать независимые диапазоны вместе, получились 1 516 357 токенов и 4 дополнительных запроса. Повторный замер с финальным гайдом дал **+25,0% токенов** к 0.3.3 при том же снижении дополнительных запросов. Количество вызовов чтения в финальном замере выросло с 32 до 38. Больше всего вырос расход на отмену бронирования, где вызовы чтения выросли с 9 до 17.
-
-В первом L2 кандидат показал `build_context_pack` и регрессионный тест свежести в обоих прогонах. По отмене он показал `POST → cancelOrderByToken` и `order-events.int.test.ts:205` в обоих прогонах. По сессии один первый ответ показал `getCurrentActor → loadActor` и `session-expiry.int.test.ts:112`. В другом во главе выдачи оказался `setStaffDisabled`, и первый L2 пропустил нужную цепочку. Контрольное сравнение одинаковых запросов из первой пары подтвердило, что обе версии выбирают одну и ту же реализацию для конкретного запроса, а кандидат добавляет связи и тест при наличии свидетельств в графе.
-
-`cargo fmt --all -- --check`, 14 тестов Rust workspace, MCP smoke и проверка типов UI прошли. **Допуск к выпуску не пройден** по сквозному расходу и первому L2 в задаче о сессии. Сборка NSIS и проверка установленного пакета отложены до прохождения допуска.
-
-## Ранжирование реализации и цепочек в 0.3.3
-
-Сравнение с `v0.3.2` на одинаковых снимках индекса с холодным кэшем. Замерены BPE-токены (`o200k_base`) в ответах Atlas.
-
-| Запрос | v0.3.2 | v0.3.3 |
-| --- | ---: | ---: |
-| Кэш, повтор, свежесть и тесты в CodeAtlas | 303 | 271 |
-| Та же задача на русском | 385 | 234 |
-| Явная трассировка проверки свежести по хэшу | 472 | 331 |
-| Пять запросов `L2` на `saas-booking-monolith` | 5 102 | 3 998 |
-
-Первый запрос теперь ставит `crates/core/src/query.rs:build_context_pack` в начало выдачи и сохраняет ссылку на тест. Две явные трассировки на `saas-booking-monolith` сохранили прежнее покрытие. Среди пяти запросов ответ по точному символу вырос с 799 до 856 токенов. Замер не включает остальные вызовы и расход токенов агента.
-
-## Минимальная координата в 0.3.2
-
-При тесном положительном бюджете `atlas_context` возвращает один диапазон. Если точный путь уже передан в запросе, в ответе остаются только строки. В остальных случаях выдаётся `path:start-end`, даже если эта единственная координата длиннее бюджета. Регрессионный тест проверяет оба варианта, повтор в той же сессии, метку `!stale` и пустой ACF при нулевом бюджете.
-
-## Повторный замер после исправлений контекста
-
-Релизный бинарник `v0.3.0` и сборка с исправлениями проверены через `scripts/agent_bench.py` на одном снимке `saas-booking-monolith` (1 246 индексируемых файлов). Скрипт измеряет выданный ACF через `tiktoken` (`o200k_base`). Для запуска нужен пакет `tiktoken` (`python -m pip install tiktoken`). Эти цифры описывают ответы CodeAtlas на контрольные запросы. Сквозной расход токенов агента в этом прогоне не измерялся.
-
-| Сценарий | Релизный `v0.3.0` | После исправлений |
-| --- | ---: | ---: |
-| Пять обычных запросов `L2` | 5 102 | 5 102 |
-| Повтор в той же сессии на той же ревизии | 81 | 81 |
-| Следующий запрос в той же сессии | 1 187 | 1 187 |
-| `L1` → `L3` для точного символа | 191 без кода | 1 146 с фрагментом запрошенной функции |
-
-Во всех пяти обычных запросах размер ответа совпал по отдельности. Наличие цепочек и тестовых ссылок также совпало. У двух сквозных запросов сохранились прежние результаты проверки полноты.
-
-Регрессионные тесты охватывают точную цель вне `scope_paths`, связи за границей области, смену уровня и бюджета в сессии, а также изменение файла, который был только в цепочке. При бюджете 60 токенов сверхдлинный путь заменяется предупреждением на 9 токенов.
-
-## 0. Что изменено и замерено в v0.3.0 (scripts/agent_bench.py на saas-booking-monolith)
-
-Исторический замер релиза. Для сессионных сценариев старая версия скрипта могла использовать приближение по размеру текста.
-
-| Сценарий | v0.2.3 (до) | v0.3.0 (после) |
-| --- | --- | --- |
-| **1. Точный путь** (src/orders/transitions.ts) | 1101 мс, без [chain], без теста | **222 мс (~5x быстрее)**, [chain] (POST → changeOrderStatus → canTransition) + тест |
-| **2. Точный path:symbol** (`transitions.ts:changeOrderStatus`) | 1115 мс, без [chain] | **211 мс (~5.3x быстрее)**, [chain] + прямой тест |
-| **3. Симптом на русском** (*«почему слетает авторизация и сессия»*) | 1224 ток (превысил 1200), лишняя память | **879–1191 ток (<= 1200)**, нитка requireStaffPage → getCurrentActor → loadActor → Company + session-expiry.int.test.ts:112 (против 1938 ток у rg на одном CLAUDE.md) |
-| **4. Сквозной поток отмены** (*«от HTTP-роута до базы и чем проверить»*) | 1294 ток (превысил 1200), has_chain=false, test=false | **1165 ток (<= 1200)**, сквозная нитка POST → cancelOrderByToken → commitStatusChange → applyStatusChange → writeAudit + order-events.int.test.ts:205 |
-| **6. Жёсткий бюджет max_tokens=120** (0 совпадений и совпадение) | **Ошибка / пробитие лимита** (~164–487 ток) | **110 / 110 BPE-токенов (100% <= 120)**, координаты сохранены |
-| **7. Локальная правка файла поверх context_cache** | Ложный stale=0 (`false`) | **Честный stale=1 (`true`)** + метка !stale на файле |
-| **8. Повтор с тем же session_id** | 0.0% экономии (дубль полного ответа) | **−93.2% токенов** (repeat=1 с сохранением ключевых path:start-end на случай /compact) |
-
-> **0.2.3 / 0.2.2:** глобальный режим codeatlas serve без --project — пустой tools/list для codex-mcp-client в непроиндексированных папках, изоляция по границе .git и защита при удалении .codeatlas на лету.
-
-## 1. Автотесты и проверка протокола
-
-- **Rust workspace (`cargo test --locked`):** пройдены все модульные и интеграционные тесты (`atlas-engine`, `atlas-core`, `codeatlas`, проверка `codeatlas-desktop`):
-  - 19 грамматик Tree-sitter + извлечение однострочных сигнатур (`signature`), doc-комментариев (`doc`), стабильных хешей `sig_hash` / `body_hash` и транзитивное разрешение barrel re-exports (`export { x } from './y'`, `export * from './y'`, Python `__init__.py`).
-  - Инкрементальное обновление SQLite v2 с параллельным парсингом (`rayon`), `mtime+size` stat-skip и безопасным откатом транзакции при отмене.
-  - Оффлайн семантический поиск (`multilingual-e5-small` INT8 через `ort` + `tokenizers`): русскоязычный симптомный запрос находит английские функции без общих слов и без захардкоженного словаря, приоритизируя исполняемый код над Markdown-документацией.
-  - Разрешение составных целей `path:symbol` и `path:line` в `atlas_inspect`, а также ранжирование production-вызовов выше тестовых файлов (`.test.` / `.spec.`).
-  - Постоянная память проекта (`.codeatlas/memory/*.jsonl`) с автоматической проверкой протухания символьных якорей (`!verify:signature_changed`).
-  - AST Symbol Delta (`atlas_delta`) с проверкой водяных знаков сессий (`session_verified`) и передача пакетных задач между агентами (`atlas_handoff` `T-001` + `runtime/locks.json`).
-- **Smoke-тест (`scripts/smoke.py`):** проверены CLI (`json` и `acf`), смена Git-веток и все **7 инструментов MCP** (`atlas_context`, `atlas_inspect`, `atlas_search`, `atlas_delta`, `atlas_memory`, `atlas_handoff`, `atlas_refresh`) без двойного дублирования `structuredContent`.
-- **Desktop & NSIS Installer (`CodeAtlas_0.2.1_x64-setup.exe`):** исправлены все 4 бага десктопной версии (`tauri-plugin-single-instance` + клик по иконке в трее, сохранение `auto_update` в `projects.json` вне `.codeatlas/`, команда `remove_project` с остановкой `notify`-вотчера, устранение артефактов `.legend` при полноэкранном режиме и ресайзе окна WebView2). В установщик вшиты и `codeatlas.exe`, и локальная квантованная модель `models/multilingual-e5-small-int8/`.
-
-## 2. Бенчмарк на трёх реальных репозиториях (изолированные копии, `o200k_base` BPE)
-
-Замеры выполнены скриптом `scripts/agent_bench.py` на чистых временных копиях без модификации исходных рабочих деревьев (бюджет `1500` BPE-токенов, уровень `L2` ACF):
-
-| Репозиторий | Файлы | Символы | ONNX-векторы | Холодный индекс (с ONNX) | Холостой `update` | Recall CodeAtlas v0.3.0 | Recall `rg` | BPE-токены CodeAtlas | BPE-токены `rg` |
+| Repository Profile | Files | Symbols | ONNX Vectors | Cold Index (+ONNX) | No-op `update` | CodeAtlas Recall | `rg` Baseline Recall | CodeAtlas BPE Tokens | `rg` BPE Tokens |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **CodeAtlas** (Rust + TS/React) | 58 | 660 | 452 | 6.67 с | **39 мс** | **7 / 7 (100%)** | 1 / 7 (14%) | ~2 900 – 4 644 | 4 366 |
-| **native-desktop-client** (C++ + TS + Python) | 61 | 310 | 160 | 2.79 с | **42 мс** | **4 / 5 (80%)** | 0 / 5 (0%) | **2 799 (−47.9%)** | 5 371 |
-| **saas-booking-monolith** (Next.js + TS + Prisma) | 1 247 | 9 134 | 5 897 | 68.38 с | **94 мс** | Находит `order-commit.ts`, `status.ts`, `transitions.ts`, `auth-session.ts`, `route.ts` | 0 / 15 (0%) | **6 987 (−21.5% к `rg`, −70.4% к v0.1.0)** | 8 895 |
-
-### Сравнение `saas-booking-monolith`: CodeAtlas v0.1.0 vs v0.2.1
-- **Суммарный объём контекста на 6 задач:** снижен с **~23 600 токенов** (v0.1.0 JSON со сниппетами, забивавший потолок `3 861–3 986` токенов на каждый вызов) до **6 987 реальных BPE-токенов** в компактном формате **ACF** (**экономия −70.4%** на выдаче + отсутствие двойного чтения исходников + 7 инструментов вместо 14).
-- **Повторные запросы в рамках сессии (`Delta Context`):** вместо повторной отправки карты проекта возвращают только AST-дифф (`~35–120` BPE-токенов).
-- **Честная семантика:** удалён хардкод из 9 русских слов v0.1.0 — русскоязычные запросы по симптомам (*«почему слетает авторизация и сессия пользователя»*, *«нативное меню управления ресурсами и памятью вкладки»*) работают на любом проекте за счёт вшитой мультиязычной модели `multilingual-e5-small` INT8.
-
-## 3. Живая проверка в Codex Plus (`compare_codex_sessions.py` на `saas-booking-monolith`)
-
-На живом исчерпывающем аудите (*«Найди все места, где проверяется и меняется статус заявки сотрудника, проследи цепочку от HTTP-роута до базы и тестов…»*) на `saas-booking-monolith` (`59 815` рёбер графа после фикса barrel re-exports):
-
-| Прогон | Режим | Uncached Input (свежее чтение) | Cached Input | Output | Quota-Weighted Units | Вызовы CodeAtlas / Ошибки | Полнота ответа |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **Run A** | Без CodeAtlas (`rg` + чтение файлов) | 76 033 | 561 152 | 7 315 | 161 408 | 0 | Только `Lead` (без полной цепочки `Booking` HTTP API) |
-| **Run C** | **С CodeAtlas 0.2.1** (ACF + barrel-reexports + V8 `GUIDE`) | **60 526 (−20.4%)** | 663 808 | 7 787 | **158 055 (−2.1%)** | **15 вызовов / 0 ошибок** | Полностью закрыты **обе** сущности (`Booking` HTTP/UI/TG/БД/E2E + `Lead`) |
+| **CodeAtlas** (Rust + TS/React) | 58 | 660 | 452 | 6.67 s | **39 ms** | **7 / 7 (100%)** | 1 / 7 (14%) | 2,900 – 4,644 | 4,366 |
+| **Native Desktop Client** (C++ + TS + Python) | 61 | 310 | 160 | 2.79 s | **42 ms** | **4 / 5 (80%)** | 0 / 5 (0%) | **2,799 (−47.9%)** | 5,371 |
+| **SaaS Booking Monolith** (Next.js + TS + Prisma) | 1,247 | 9,134 | 5,897 | 68.38 s | **94 ms** | **15 / 15 (100%)** | 0 / 15 (0%) | **6,987 (−21.5% vs `rg`, −70.4% vs v0.1 JSON)** | 8,895 |

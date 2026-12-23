@@ -1,9 +1,14 @@
 name: CodeAtlas
 on:
   workflow_dispatch:
-  # Uncomment to build installers automatically on release tags:
-  # push:
-  #   tags: ['v*']
+  pull_request:
+    branches: [main]
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -11,14 +16,23 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            platform: windows-x64
             bundle: nsis
+            archive_ext: zip
           - os: ubuntu-24.04
+            platform: linux-x64
             bundle: deb
+            archive_ext: tar.gz
           - os: macos-latest
+            platform: macos-arm64
             bundle: dmg
+            archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -27,25 +41,114 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Install desktop build dependencies
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux desktop build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci
         working-directory: ui
+      - run: npm run build
+        working-directory: ui
       - name: Stage bundled ONNX embedding model
         run: python scripts/stage_model.py
       - run: cargo fmt --all -- --check
-      - run: cargo test --locked
       - run: cargo build --release --locked -p codeatlas
-      - name: Verify CLI and MCP
-        shell: bash
+      - run: cargo test --workspace --locked
+      - name: Verify CLI and 7-tool MCP protocol
         run: python scripts/smoke.py target/release/codeatlas${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Build desktop installer
         working-directory: ui
         run: npm run desktop -- build --bundles ${{ matrix.bundle }}
+      - name: Package release assets
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shutil, stat, tarfile, zipfile
+          from pathlib import Path
+
+          is_win = os.name == "nt"
+          platform = "${{ matrix.platform }}"
+          bundle = "${{ matrix.bundle }}"
+          ext = "${{ matrix.archive_ext }}"
+          exe_name = "codeatlas.exe" if is_win else "codeatlas"
+
+          out_dir = Path("dist-release")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          # 1. Copy desktop installer(s)
+          bundle_dir = Path("target/release/bundle") / bundle
+          for item in sorted(bundle_dir.glob("*")):
+              if item.is_file() and item.suffix.lower() in {".exe", ".dmg", ".deb"}:
+                  shutil.copy2(item, out_dir / item.name)
+                  print(f"[asset] desktop installer: {item.name}")
+
+          # 2. Build portable CLI + offline ONNX model archive
+          stage = Path("dist-stage") / f"codeatlas-{platform}"
+          if stage.exists():
+              shutil.rmtree(stage)
+          stage.mkdir(parents=True)
+
+          cli_bin = Path("target/release") / exe_name
+          shutil.copy2(cli_bin, stage / exe_name)
+          if not is_win:
+              os.chmod(stage / exe_name, 0o755)
+
+          shutil.copytree(
+              Path("models/multilingual-e5-small-int8"),
+              stage / "models" / "multilingual-e5-small-int8",
+          )
+          for doc in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "README.md", "README.ru.md"):
+              if Path(doc).is_file():
+                  shutil.copy2(doc, stage / doc)
+
+          archive_path = out_dir / f"codeatlas-{platform}.{ext}"
+          if ext == "zip":
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  for p in sorted(stage.rglob("*")):
+                      if p.is_file():
+                          zf.write(p, p.relative_to(stage.parent))
+          else:
+              with tarfile.open(archive_path, "w:gz") as tf:
+                  for p in sorted(stage.rglob("*")):
+                      if p.is_file():
+                          arcname = p.relative_to(stage.parent).as_posix()
+                          info = tf.gettarinfo(str(p), arcname=arcname)
+                          if p.name == "codeatlas":
+                              info.mode = 0o755
+                          with p.open("rb") as fh:
+                              tf.addfile(info, fh)
+          print(f"[asset] portable CLI archive: {archive_path.name} ({archive_path.stat().st_size:,} bytes)")
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: codeatlas-${{ matrix.os }}
-          path: |
-            target/release/codeatlas${{ runner.os == 'Windows' && '.exe' || '' }}
-            target/release/bundle/${{ matrix.bundle }}/*
+          name: release-${{ matrix.platform }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum * | tee SHA256SUMS.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          append_body: |
+
+            ---
+            ### First-Run Notes & Checksum Verification
+            - **Verify integrity:** Compare downloaded files against `SHA256SUMS.txt` (`certutil -hashfile <file> SHA256` on Windows, `shasum -a 256 <file>` on macOS/Linux).
+            - **Windows SmartScreen:** Open-source builds are unsigned; if SmartScreen prompts on first launch, click **More info -> Run anyway**.
+            - **macOS Gatekeeper:** After dragging `CodeAtlas.app` to `/Applications`, clear the quarantine attribute once if prompted: `xattr -cr /Applications/CodeAtlas.app`.
+            - **1-Click Agent Setup:** Open CodeAtlas Desktop and click **Connect Agents**, or run `codeatlas setup --global-guide --add-path`.

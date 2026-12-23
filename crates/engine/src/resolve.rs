@@ -557,7 +557,10 @@ impl<'a> Lookup<'a> {
         for (mod_dir, mod_name) in &self.go_modules {
             if raw == mod_name {
                 let cand = mod_dir.clone();
-                if best_match.as_ref().is_none_or(|(len, _)| mod_name.len() > *len) {
+                if best_match
+                    .as_ref()
+                    .is_none_or(|(len, _)| mod_name.len() > *len)
+                {
                     best_match = Some((mod_name.len(), cand));
                 }
             } else if let Some(sub) = raw.strip_prefix(&format!("{mod_name}/")) {
@@ -566,7 +569,10 @@ impl<'a> Lookup<'a> {
                 } else {
                     normalize_logical_path(&format!("{mod_dir}/{sub}"))
                 };
-                if best_match.as_ref().is_none_or(|(len, _)| mod_name.len() > *len) {
+                if best_match
+                    .as_ref()
+                    .is_none_or(|(len, _)| mod_name.len() > *len)
+                {
                     best_match = Some((mod_name.len(), cand));
                 }
             }
@@ -576,12 +582,7 @@ impl<'a> Lookup<'a> {
         };
         self.go_pkg_dirs
             .get(&pkg_dir)
-            .map(|list| {
-                list.iter()
-                    .filter(|p| !is_test_path(p))
-                    .cloned()
-                    .collect()
-            })
+            .map(|list| list.iter().filter(|p| !is_test_path(p)).cloned().collect())
             .unwrap_or_default()
     }
 
@@ -639,17 +640,17 @@ impl<'a> Lookup<'a> {
             return unique(local_matches);
         }
         // Same-directory package/namespace sibling resolution for Go, Java, Kotlin, and C#
-        if self.files.get(path).is_some_and(|a| {
-            matches!(a.language.as_str(), "Go" | "Java" | "Kotlin" | "C#")
-        }) {
+        if self
+            .files
+            .get(path)
+            .is_some_and(|a| matches!(a.language.as_str(), "Go" | "Java" | "Kotlin" | "C#"))
+        {
             let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
             let caller_is_test = is_test_path(path);
             let mut pkg_matches = Vec::new();
             for (sib_path, sib_analysis) in self.files {
                 let sib_dir = sib_path.rsplit_once('/').map_or("", |(d, _)| d);
-                if sib_dir != dir
-                    || sib_path == path
-                    || (!caller_is_test && is_test_path(sib_path))
+                if sib_dir != dir || sib_path == path || (!caller_is_test && is_test_path(sib_path))
                 {
                     continue;
                 }
@@ -663,8 +664,7 @@ impl<'a> Lookup<'a> {
                         .map_or(node.name.as_str(), String::as_str);
                     let ok = if prefix.is_empty() {
                         !qualified.contains('.')
-                            || enclosing
-                                .is_some_and(|owner| qualified == format!("{owner}.{tail}"))
+                            || enclosing.is_some_and(|owner| qualified == format!("{owner}.{tail}"))
                     } else {
                         qualified == format!("{prefix}.{tail}")
                             || qualified.ends_with(&format!(".{prefix}.{tail}"))

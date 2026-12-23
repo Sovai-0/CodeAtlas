@@ -10,7 +10,37 @@ export interface RecentProject {
   message?: string;
 }
 export interface RemoveResult { removed: boolean; closed_active: boolean; deleted_index: boolean }
-export interface McpSnippet { binary: string; json: string; toml: string }
+export interface McpSnippet { binary: string; json: string; toml: string; opencode?: string }
+export interface AgentClientStatus {
+  id: string;
+  label: string;
+  config_path: string;
+  detected: boolean;
+  configured: boolean;
+  updated: boolean;
+  format: string;
+  snippet: string;
+}
+export interface CliPathStatus {
+  binary: string;
+  install_entry: string;
+  in_path: boolean;
+  updated: boolean;
+  hint?: string | null;
+}
+export interface GlobalGuideStatus {
+  id: string;
+  label: string;
+  path: string;
+  detected: boolean;
+  installed: boolean;
+}
+export interface SetupOverview {
+  binary: string;
+  path: CliPathStatus;
+  clients: AgentClientStatus[];
+  global_guides: GlobalGuideStatus[];
+}
 export interface ProjectStatus { phase: Phase; current: number; total: number; message: string; auto_update: boolean }
 export interface Overview {
   root: string; name: string; revision: number; indexed_at: number;
@@ -53,4 +83,4 @@ export interface Metrics {
   semantic_enabled?: boolean; symbol_vectors?: number; memory_entries?: number;
   agent_actual_tokens: unknown;
 }
-export interface GuideResult { path: string; updated: boolean }
+export interface GuideResult { target?: string; path: string; updated: boolean }

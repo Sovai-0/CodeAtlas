@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 470" width="1120" height="470" role="img" aria-label="CodeAtlas Architecture and First-Turn ACF Context Pack">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f131a"/>
+      <stop offset="100%" stop-color="#171e29"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#64d2b8"/>
+      <stop offset="100%" stop-color="#91e3cb"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1120" height="470" rx="18" fill="url(#bg)" stroke="#2a3344" stroke-width="2"/>
+
+  <!-- Left column: Without vs With CodeAtlas -->
+  <rect x="28" y="28" width="430" height="192" rx="12" fill="#1b212d" stroke="#3b2830" stroke-width="1.5"/>
+  <circle cx="50" cy="54" r="6" fill="#ff7b89"/>
+  <text x="66" y="59" fill="#ff9ca6" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="700">WITHOUT CODEATLAS · 8–15 BLIND TURNS</text>
+  <g fill="#9aa7bd" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12.5">
+    <text x="46" y="88">$ rg "session expired"          -&gt; 0 matches (cross-lingual / symptom)</text>
+    <text x="46" y="112">$ rg "auth"                     -&gt; 142 files matched</text>
+    <text x="46" y="136">$ cat src/auth/middleware.ts    -&gt; 620 lines dumped into context</text>
+    <text x="46" y="160">$ cat src/auth/session.ts       -&gt; 480 lines dumped into context</text>
+    <text x="46" y="184">$ rg "validateSession" tests/   -&gt; misses integration test</text>
+  </g>
+  <text x="46" y="206" fill="#ff9ca6" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600">Result: 25,000+ raw tokens · repeated chat history tax on every turn</text>
+
+  <rect x="28" y="238" width="430" height="204" rx="12" fill="#162229" stroke="#2c5e56" stroke-width="1.5"/>
+  <circle cx="50" cy="264" r="6" fill="#91e3cb"/>
+  <text x="66" y="269" fill="#91e3cb" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="700">WITH CODEATLAS · 1 TURN · 100% LOCAL &amp; OFFLINE</text>
+  <g fill="#d9e4f2" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
+    <text x="46" y="298">• Tree-sitter AST Graph across 21+ languages &amp; DevOps configs</text>
+    <text x="46" y="322">• Bundled INT8 multilingual-e5-small ONNX semantic vectors</text>
+    <text x="46" y="346">• Exact o200k_base BPE token budget + session delta dedup</text>
+    <text x="46" y="370">• Persistent .codeatlas/memory/ with symbol staleness guards</text>
+    <text x="46" y="394">• Background OS file watcher (up to 50 repos simultaneously)</text>
+  </g>
+  <text x="46" y="424" fill="#91e3cb" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="700">Works with: OpenCode · Claude Code · Codex · Antigravity · Cursor · Windsurf</text>
+
+  <!-- Right column: Real ACF L2 Pack -->
+  <rect x="482" y="28" width="610" height="414" rx="12" fill="#121720" stroke="#2d3748" stroke-width="1.5"/>
+  <rect x="482" y="28" width="610" height="38" rx="12" fill="#1c2432"/>
+  <circle cx="504" cy="47" r="5" fill="#ff5f56"/>
+  <circle cx="522" cy="47" r="5" fill="#ffbd2e"/>
+  <circle cx="540" cy="47" r="5" fill="#27c93f"/>
+  <text x="562" y="52" fill="#c7d3e3" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12.5" font-weight="600">atlas_context({ query: "why staff session drops after expiry", level: "L2" })</text>
+
+  <g font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12.3">
+    <text x="502" y="92" fill="#91e3cb">@atlas project=web-platform rev=42 level=L2 tokens=518/1200 stale=0</text>
+
+    <text x="502" y="120" fill="#7aa2f7" font-weight="700">[files]</text>
+    <text x="502" y="139" fill="#cbd5e1">F1 src/auth/session.ts</text>
+    <text x="502" y="157" fill="#cbd5e1">F2 src/auth/actor.ts</text>
+    <text x="502" y="175" fill="#cbd5e1">F3 tests/auth/session-expiry.int.test.ts</text>
+
+    <text x="502" y="203" fill="#7aa2f7" font-weight="700">[read]</text>
+    <text x="502" y="222" fill="#f6c177">F1:42-78 (validateSessionToken) · F2:14-49 (loadActor) · F3:88-116</text>
+
+    <text x="502" y="250" fill="#7aa2f7" font-weight="700">[chain]</text>
+    <text x="502" y="269" fill="#e2e8f0">requireStaffPage -&gt; getCurrentActor -&gt; validateSessionToken -&gt; Session (db read)</text>
+    <text x="502" y="287" fill="#9be3a0">  tested_by: F3:88 (expires inactive staff session and redirects)</text>
+
+    <text x="502" y="315" fill="#7aa2f7" font-weight="700">[proof]</text>
+    <text x="502" y="334" fill="#cbd5e1">F1:56  if (session.expiresAt &lt;= now || session.revokedAt) return null;</text>
+    <text x="502" y="352" fill="#cbd5e1">F2:29  if (!actor || actor.disabledAt) throw new AuthRedirectError();</text>
+    <text x="502" y="370" fill="#cbd5e1">F3:104 expect(res.status).toBe(401);</text>
+
+    <text x="502" y="398" fill="#7aa2f7" font-weight="700">[focus]</text>
+    <text x="502" y="417" fill="#cbd5e1">S1 F1:42-78 fn validateSessionToken(token: string): Promise&lt;Session | null&gt; [hub:9]</text>
+  </g>
+</svg>

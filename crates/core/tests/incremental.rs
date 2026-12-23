@@ -1122,7 +1122,7 @@ fn v043_mixed_go_tsx_ranking_memory_quota_and_oop_class_only_queries() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
 
-    // 1. Mixed Go + TSX repo (polyglot-ops pattern)
+    // 1. Mixed Go + TSX repo (polyglot ops pattern)
     fs::write(root.join("go.mod"), "module personal-lab\n\ngo 1.24\n").unwrap();
     fs::create_dir_all(root.join("internal/budget")).unwrap();
     fs::write(
@@ -1202,7 +1202,7 @@ fn v043_mixed_go_tsx_ranking_memory_quota_and_oop_class_only_queries() {
             memory::RecordMemoryInput {
                 kind: "decision".into(),
                 title: format!("Budget architecture note {idx} for sqlite store"),
-                summary: "Detailed architectural explanation describing how budget store reservations persist across process restarts in SQLite with strict atomic transactions, quota enforcement, rollback invariants, and recovery semantics for polyglot-ops VPS.".repeat(2),
+                summary: "Detailed architectural explanation describing how budget store reservations persist across process restarts in SQLite with strict atomic transactions, quota enforcement, rollback invariants, and recovery semantics for production nodes.".repeat(2),
                 details: String::new(),
                 anchors: vec!["internal/budget/store.go".into()],
                 tags: vec!["budget".into(), "sqlite".into()],

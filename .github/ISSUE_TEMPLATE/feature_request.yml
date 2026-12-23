@@ -1,0 +1,18 @@
+name: Feature / Language Request
+description: Suggest a language resolver, framework heuristic, or MCP workflow improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Which language, framework, or agent workflow gap are you hitting?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Example code pattern (imports, routes, call graph) or desired ACF output.
+    validations:
+      required: true

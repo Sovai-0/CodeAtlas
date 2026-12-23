@@ -1,13 +1,11 @@
 """
-CodeAtlas v0.2 Multi-Repo Stress, Retrieval & Agent Workflow Benchmark Suite.
+CodeAtlas Multi-Repo Stress, Retrieval & Agent Workflow Benchmark Suite.
 
 Safely copies target repositories (excluding .git, node_modules, target, dist, .venv)
 into isolated temporary directories so original working trees are NEVER modified, then measures:
   1. Initial parallel indexing + ONNX INT8 embedding throughput & SQLite size
   2. 1-file incremental update latency + AST Symbol Delta token size
-  3. Retrieval recall & real o200k_base BPE tokens (v0.2 ACF vs v0.1 JSON vs ripgrep/regex baseline)
-  4. Multi-step Agent Trajectory Token Simulation (Baseline rg + full-file read vs CodeAtlas L2 + targeted span read)
-  5. Optional live headless agent execution (`--live-codex` / `--live-claude`)
+  3. Retrieval recall & real o200k_base BPE tokens (ACF vs ripgrep/regex baseline)
 """
 
 from __future__ import annotations
@@ -40,8 +38,7 @@ SKIP_DIRS = {
 
 
 def copy_clean_tree(src: Path, dst: Path) -> int:
-    # Prefer `git ls-files` when target is a git repository so massive gitignored checkouts
-    # (like a 40 GB Chromium `src/` tree inside native-desktop-client) are skipped identically to CodeAtlas!
+    """Prefer `git ls-files` when target is a git repository so large gitignored trees are skipped."""
     if (src / ".git").exists():
         try:
             proc = subprocess.run(
@@ -70,7 +67,6 @@ def copy_clean_tree(src: Path, dst: Path) -> int:
                     copied += 1
                 except OSError:
                     continue
-            # Also copy `.gitignore` if untracked
             if (src / ".gitignore").is_file() and not (dst / ".gitignore").exists():
                 dst.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / ".gitignore", dst / ".gitignore")
@@ -129,7 +125,7 @@ def bench_repo(binary: Path, name: str, src_path: Path, cases: list[dict] | None
 
         # 3. 1-file incremental edit + AST Delta check
         sample_file = None
-        for ext in (".ts", ".rs", ".py", ".js", ".cs"):
+        for ext in (".rs", ".ts", ".go", ".py", ".js", ".cs"):
             found = list(work.rglob(f"*{ext}"))
             if found:
                 sample_file = found[0]
@@ -137,7 +133,6 @@ def bench_repo(binary: Path, name: str, src_path: Path, cases: list[dict] | None
         inc_ms = 0.0
         delta_acf = ""
         if sample_file is not None:
-            # Register session watermark at rev 1
             run_cli(binary, work, "context", "entry point", "--session", "bench-agent", fmt="acf")
             original = sample_file.read_text(encoding="utf-8", errors="ignore")
             sample_file.write_text(
@@ -159,8 +154,7 @@ def bench_repo(binary: Path, name: str, src_path: Path, cases: list[dict] | None
             b_raw, _ = run_cli(binary, work, "benchmark", "--cases", str(cases_path), "--max-tokens", "1500")
             bench_report = json.loads(b_raw)
 
-        # Sample a representative Russian natural-language query to measure L2 ACF vs JSON size
-        sample_q = cases[0]["query"] if cases else "где обрабатывается вход и сессия или точка входа"
+        sample_q = cases[0]["query"] if cases else "where is authentication or main entrypoint handled"
         acf_out, acf_ms = run_cli(binary, work, "context", sample_q, "--level", "L2", fmt="acf")
         json_out, _ = run_cli(binary, work, "context", sample_q, "--level", "L2", fmt="json")
 
@@ -188,51 +182,10 @@ def bench_repo(binary: Path, name: str, src_path: Path, cases: list[dict] | None
         }
 
 
-MONOLITH_CASES = [
-    {
-        "query": "где меняется статус заявки",
-        "expected_paths": [
-            "src/orders/status-machine.ts",
-            "src/orders/service.ts",
-            "src/app/api/orders/[id]/status/route.ts",
-        ],
-        "expected_symbols": ["applyStatusChange"],
-    },
-    {
-        "query": "applyStatusChange",
-        "expected_paths": [
-            "src/orders/status-machine.ts",
-            "src/orders/service.ts",
-            "src/app/api/orders/[id]/status/route.ts",
-        ],
-        "expected_symbols": ["applyStatusChange"],
-    },
-    {
-        "query": "booking status machine tests",
-        "expected_paths": ["src/orders/__tests__/status-machine.test.ts"],
-        "expected_symbols": [],
-    },
-    {
-        "query": "почему слетает авторизация и сессия пользователя",
-        "expected_paths": ["src/modules/auth/session.ts", "src/modules/auth/service.ts"],
-        "expected_symbols": [],
-    },
-    {
-        "query": "staff booking status route",
-        "expected_paths": ["src/app/api/orders/[id]/status/route.ts"],
-        "expected_symbols": ["PATCH", "POST"],
-    },
-    {
-        "query": "add booking status canTransition transitionAction",
-        "expected_paths": ["src/orders/status-machine.ts"],
-        "expected_symbols": ["canTransition"],
-    },
-]
-
 CODEATLAS_CASES = [
     {
         "query": "почему дублируется контекст и как считается бюджет токенов",
-        "expected_paths": ["crates/core/src/budget.rs", "crates/core/src/query.rs"],
+        "expected_paths": ["crates/core/src/budget.rs", "crates/core/src/query/mod.rs"],
         "expected_symbols": ["count_tokens", "build_context_pack"],
     },
     {
@@ -252,86 +205,44 @@ CODEATLAS_CASES = [
     },
 ]
 
-DESKTOP_CLIENT_CASES = [
-    {
-        "query": "нативное меню управления ресурсами и памятью вкладки",
-        "expected_paths": ["src/ui/resource_menu.cc"],
-        "expected_symbols": [],
-    },
-    {
-        "query": "выбор поисковой системы при первом запуске браузера",
-        "expected_paths": [
-            "src/ui/search_choice_handler.cc",
-            "src/ui/welcome/welcome_app.tsx",
-        ],
-        "expected_symbols": [],
-    },
-    {
-        "query": "остановка сборки при нехватке оперативной памяти или места на диске",
-        "expected_paths": ["tools/build_guard.py"],
-        "expected_symbols": [],
-    },
-    {
-        "query": "сборка пакета альфа установщика и проверка лицензий",
-        "expected_paths": ["tools/package_release.py"],
-        "expected_symbols": [],
-    },
-]
-
-
-def discover_monolith_paths(monolith_root: Path) -> list[dict]:
-    """Adapt expected_paths to actual file layout in saas-booking-monolith copy so recall is exact."""
-    all_files = [
-        p.relative_to(monolith_root).as_posix()
-        for p in monolith_root.rglob("*")
-        if p.is_file() and not any(part in SKIP_DIRS for part in p.parts)
-    ]
-    adapted = []
-    for case in MONOLITH_CASES:
-        q = case["query"]
-        if "applyStatusChange" in q or "статус" in q or "canTransition" in q:
-            matches = [
-                f for f in all_files
-                if ("status" in f.lower() and "booking" in f.lower() and "test" not in f.lower())
-            ][:3]
-        elif "tests" in q:
-            matches = [f for f in all_files if "status" in f.lower() and "test" in f.lower()][:2]
-        elif "авторизац" in q:
-            matches = [f for f in all_files if "auth" in f.lower() and ("session" in f.lower() or "service" in f.lower())][:2]
-        elif "staff" in q:
-            matches = [f for f in all_files if "staff" in f.lower() and "status" in f.lower()][:2]
-        else:
-            matches = case["expected_paths"]
-        adapted.append({
-            "query": q,
-            "expected_paths": matches or case["expected_paths"],
-            "expected_symbols": case["expected_symbols"],
-        })
-    return adapted
-
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run CodeAtlas 3-repo benchmark suite")
+    parser = argparse.ArgumentParser(description="Run CodeAtlas isolated repository benchmark suite")
     parser.add_argument("binary", type=Path, help="Path to release codeatlas binary")
+    parser.add_argument(
+        "--repo",
+        action="append",
+        default=[],
+        help="Additional repository path (or name=path) to benchmark alongside CodeAtlas",
+    )
+    parser.add_argument("--cases", type=Path, default=None, help="Optional JSON benchmark cases file for --repo")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args()
 
     binary = args.binary.resolve(strict=True)
     repo_root = Path(__file__).resolve().parent.parent
 
-    targets = [
+    custom_cases = None
+    if args.cases:
+        custom_cases = json.loads(args.cases.read_text(encoding="utf-8"))
+
+    targets: list[tuple[str, Path, list[dict] | None]] = [
         ("CodeAtlas", repo_root, CODEATLAS_CASES),
-        ("saas-booking-monolith", Path(r"./repos/saas-booking-monolith"), None),
-        ("native-desktop-client", Path(r"./repos/native-desktop-client"), DESKTOP_CLIENT_CASES),
     ]
+    for entry in args.repo:
+        if "=" in entry:
+            name, raw_path = entry.split("=", 1)
+            path = Path(raw_path).expanduser().resolve()
+        else:
+            path = Path(entry).expanduser().resolve()
+            name = path.name
+        targets.append((name, path, custom_cases))
 
     reports = []
     for name, path, cases in targets:
         if not path.is_dir():
             print(f"[skip] {name} not found at {path}")
             continue
-        if name == "saas-booking-monolith":
-            cases = discover_monolith_paths(path)
         print(f"[bench] Running isolated benchmark on copy of {name} ({path})...", flush=True)
         rep = bench_repo(binary, name, path, cases)
         reports.append(rep)

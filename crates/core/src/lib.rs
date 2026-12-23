@@ -9,9 +9,12 @@ pub mod memory;
 mod privacy;
 mod query;
 pub mod semantic;
+pub mod setup;
 
 pub use budget::{count_tokens, ContextLevel};
-pub use exports::{export_jsonl, install_agent_guide, write_benchmark, GUIDE};
+pub use exports::{
+    export_jsonl, install_agent_guide, write_benchmark, GuideInstall, GLOBAL_GUIDE, GUIDE,
+};
 pub use index::{update, Change, Config, IndexJob, Progress, SymbolChanges};
 pub use query::{
     benchmark, build_context_pack, changes, context, get_node, graph, inspect_flow, inspect_path,
@@ -24,6 +27,19 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(ordinary) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\UNC\")) {
+            return PathBuf::from(format!(r"\\{ordinary}"));
+        }
+        if let Some(ordinary) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            return PathBuf::from(ordinary);
+        }
+    }
+    path
+}
+
 pub fn project_root(path: &Path) -> Result<PathBuf> {
     let canonical = path
         .canonicalize()
@@ -31,22 +47,7 @@ pub fn project_root(path: &Path) -> Result<PathBuf> {
     if !canonical.is_dir() {
         bail!("Choose a project directory");
     }
-    #[cfg(windows)]
-    {
-        if let Some(ordinary) = canonical
-            .to_str()
-            .and_then(|path| path.strip_prefix(r"\\?\UNC\"))
-        {
-            return Ok(PathBuf::from(format!(r"\\{ordinary}")));
-        }
-        if let Some(ordinary) = canonical
-            .to_str()
-            .and_then(|path| path.strip_prefix(r"\\?\"))
-        {
-            return Ok(PathBuf::from(ordinary));
-        }
-    }
-    Ok(canonical)
+    Ok(strip_windows_verbatim(canonical))
 }
 
 pub fn project_name(path: &Path) -> String {

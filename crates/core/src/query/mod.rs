@@ -539,6 +539,8 @@ pub(crate) fn build_context(
     since_rev: Option<u64>,
     scope_paths: &[String],
 ) -> Result<ContextPack> {
+    let clean_root = crate::project_root(root)?;
+    let root = clean_root.as_path();
     let db = database(root)?;
     let rev = index::last_change(&db)?.context("Index is not ready")?;
     let max_tokens = max_tokens.min(100_000);
@@ -949,9 +951,7 @@ pub(crate) fn build_context(
         // from different files (or distinct OOP containers) and the second pole is not yet covered in `[chain]`, connect them!
         if candidates.len() >= 2 && (is_flow || chain.lines.is_empty()) {
             let first = &candidates[0];
-            let first_pole = container_methods
-                .get(&first.node.id)
-                .unwrap_or(&first.node);
+            let first_pole = container_methods.get(&first.node.id).unwrap_or(&first.node);
             if let Some(second) = candidates.iter().skip(1).find(|c| {
                 let second_pole = container_methods.get(&c.node.id).unwrap_or(&c.node);
                 c.score >= 0.58
@@ -1899,7 +1899,12 @@ fn is_oop_container_at_header(cand: &RankedCandidate) -> bool {
     matches!(
         cand.node.kind.as_str(),
         "class" | "struct" | "interface" | "impl"
-    ) && cand.node.span.end_line.saturating_sub(cand.node.span.start_line) >= 12
+    ) && cand
+        .node
+        .span
+        .end_line
+        .saturating_sub(cand.node.span.start_line)
+        >= 12
         && cand.evidence_line <= cand.node.span.start_line.saturating_add(3)
 }
 
@@ -2009,9 +2014,10 @@ fn resolve_oop_container_method(
             }
             if let Some(other) = node_by_id(db, other_id)? {
                 if peer_paths.contains(other.span.path.as_str())
-                    || other.metadata.get("qualified_name").is_some_and(|q| {
-                        peer_type_prefixes.iter().any(|pref| q.starts_with(pref))
-                    })
+                    || other
+                        .metadata
+                        .get("qualified_name")
+                        .is_some_and(|q| peer_type_prefixes.iter().any(|pref| q.starts_with(pref)))
                 {
                     connects_to_peer = true;
                     break;

@@ -1,0 +1,261 @@
+<div align="center">
+
+<img src="apps/desktop/icons/icon.png" alt="CodeAtlas Logo" width="84" height="84" />
+
+# CodeAtlas
+
+**100% локальная операционная система контекста и полиглот-граф AST для ИИ-агентов**
+
+[![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=166b83)](https://github.com/Sovai-0/CodeAtlas/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/Sovai-0/CodeAtlas/build.yml?label=build)](https://github.com/Sovai-0/CodeAtlas/actions)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-237557)](#быстрый-старт-за-30-секунд)
+[![Privacy](https://img.shields.io/badge/100%25%20Local-Offline%20ONNX-2d3544)](SECURITY.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Commons%20Clause-4c566a)](LICENSE)
+
+[**English (README.md)**](README.md) · **Русский**
+
+Даёт **OpenCode, Claude Code, OpenAI Codex, Antigravity, Cursor, Windsurf и VS Code** точное архитектурное понимание вашей кодовой базы с первого же хода — **без облачных вызовов, без API-ключей и с экономией до 57% поисковых команд оболочки**.
+
+<br />
+
+<img src="docs/hero-banner.svg" alt="Архитектура CodeAtlas и ACF-пакет первого хода" width="100%" />
+
+</div>
+
+---
+
+## Зачем нужен CodeAtlas?
+
+Современные ИИ-агенты пересылают всю накопленную историю чата (30 000 – 150 000+ токенов) на **каждом вызове инструмента**. Когда агент делает 8–15 слепых вызовов `rg` / `grep` и выгружает в контекст целые файлы по 500–800 строк — особенно когда задача сформулирована по симптомам или на русском языке, а код написан на английском — он сжигает лимит подписки и пропускает межфайловые связи.
+
+**CodeAtlas заменяет слепой перебор одним локальным вызовом `atlas_context` (~400–1 100 реальных BPE-токенов `o200k_base`):**
+- **AST-выровненные окна чтения `[read]`:** точные диапазоны строк `файл:начало-конец` по реальным границам функций Tree-sitter.
+- **Сквозные цепочки `[chain]` и однострочные доказательства `[proof]`:** трассировка от HTTP-роута или фронтенд-обёртки до бизнес-логики, записи в БД и существующего интеграционного теста с ключевыми условиями (`if`) и проверками (`assert`/`expect`).
+- **5-сигнальный гибридный + оффлайн мультиязычный семантический поиск:** объединяет точные идентификаторы кода, морфологический SQLite FTS5 BM25, **вшитую квантованную INT8 ONNX-модель `multilingual-e5-small`** (понимает запросы на русском, английском и десятках других языков без словарей и облака), соседство графа и якоря памяти через Reciprocal Rank Fusion (RRF).
+- **Долгосрочная память проекта и координация агентов (`.codeatlas/memory/`):** хранит дружелюбные к Git `decisions.jsonl`, `solved_bugs.jsonl` и `conventions.json` с автоматической проверкой актуальности сигнатур символов (`!verify:signature_changed`), а также AST-дельту изменений сессии (`atlas_delta`).
+- **Глобальный режим «поставил и забыл»:** одна запись `codeatlas serve` без жёстко зашитого `--project` работает во всех ваших репозиториях (через обход `<cwd>`, авто-поиск вложенных репозиториев в мульти-репо папках, `MCP roots/list` и общий реестр проектов), а в непроиндексированных папках отдаёт **`0` инструментов** и никогда не создаёт `.codeatlas/` без вашего ведома.
+
+### Результаты реальных замеров
+
+| Серия испытаний | Без CodeAtlas (`rg` + чтение файлов) | С CodeAtlas (`L2` ACF) | Эффект |
+| --- | --- | --- | --- |
+| **Живые прогоны агента** (задачи по симптомам без имён файлов, 18 чатов, проекты до 1 190 файлов) | 4–7 разведочных shell-команд, 26.8 КБ сырого вывода | **2–3 точечных чтения**, 14.8 КБ вывода | **−40% .. −57% shell-команд**, **−45% сырого текста** |
+| **Монолит Next.js + TS + Prisma на 1 247 файлов** (6 задач, `o200k_base` BPE) | 0 / 15 полнота кросс-языкового поиска · 8 895 BPE-токенов | **15 / 15 (100%) полнота** · 6 987 BPE-токенов | **−21.5% к `rg`**, **−70.4% к сырым JSON-сниппетам** |
+| **Нативный клиент C++ + TS + Python на 61 файл** (`o200k_base` BPE) | 0 / 5 полнота по симптомам · 5 371 BPE-токен | **4 / 5 (80%) полнота** · 2 799 BPE-токенов | **−47.9% BPE-токенов выборки** |
+| **Повторный запрос / правка файла в сессии (`atlas_delta`)** | Повторное чтение файлов (2 000 – 8 000 токенов) | AST-дифф символов (`repeat=1` / `atlas_delta`) | **~35–120 BPE-токенов (−93%)** |
+
+*(Подробная методика и скрипты воспроизводимых прогонов — в [`VERIFICATION.md`](VERIFICATION.md), [`scripts/agent_bench.py`](scripts/agent_bench.py) и [`scripts/live_codex_ab.py`](scripts/live_codex_ab.py).)*
+
+---
+
+## Быстрый старт за 30 секунд
+
+### 1. Скачайте CodeAtlas
+Выберите готовый пакет под вашу ОС на странице [**GitHub Releases**](https://github.com/Sovai-0/CodeAtlas/releases):
+
+| Платформа | Десктоп + фоновый вотчер в трее + CLI | Портативный архив CLI + оффлайн ONNX |
+| --- | --- | --- |
+| **Windows x64** | `CodeAtlas_<ver>_x64-setup.exe` | `codeatlas-windows-x64.zip` |
+| **macOS (Apple Silicon)** | `CodeAtlas_<ver>_aarch64.dmg` | `codeatlas-macos-arm64.tar.gz` |
+| **Linux x64** | `CodeAtlas_<ver>_amd64.deb` | `codeatlas-linux-x64.tar.gz` |
+
+И установщик Desktop, и портативный архив уже содержат внутри бинарник `codeatlas` (CLI + MCP-сервер) **и** квантованную оффлайн-модель `multilingual-e5-small` INT8 — скачивать Python или модели из интернета при работе не требуется.
+
+### 2. Проиндексируйте ваши репозитории
+- **Через Desktop-приложение:** откройте **CodeAtlas**, нажмите **+ Add repositories…** (поддерживается мультивыбор папок через `Ctrl+Click` / `Cmd+Click`). CodeAtlas проиндексирует до 50 репозиториев в `<repo>/.codeatlas/index.db`, автоматически добавит `.codeatlas/` в `.gitignore` и `.git/info/exclude` и будет в реальном времени отслеживать изменения файлов из системного трея.
+- **Или через терминал (CLI):**
+  ```sh
+  codeatlas --project /path/to/your-repo index
+  ```
+
+### 3. Подключите ИИ-агентов в 1 клик
+- **Через Desktop-приложение:** нажмите **Connect Agents** (или **Connect Agents & CLI** в боковой панели) — приложение автоматически пропишет `codeatlas serve` в конфиги найденных агентов, добавит `codeatlas` в системный `PATH` и по желанию установит глобальные инструкции.
+- **Или одной командой в терминале:**
+  ```sh
+  # Автоматически найти установленные агенты (OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, VS Code),
+  # добавить `codeatlas` в PATH пользователя и прописать глобальные правила работы с контекстом:
+  codeatlas setup --global-guide --add-path
+
+  # Либо точечно под конкретный агент (бережно дополняет существующий конфиг, не затирая ваши настройки):
+  codeatlas setup --client opencode
+  codeatlas setup --client claude
+  codeatlas setup --client codex
+  ```
+
+---
+
+## Справочник ручной настройки MCP
+
+Во всех агентах используется **одна глобальная запись `codeatlas serve`** (без привязки к одному пути `--project`). После добавления в `PATH` достаточно указать `"codeatlas"` (либо полный путь к бинарнику).
+
+<details open>
+<summary><b>OpenCode</b> (<code>~/.config/opencode/opencode.json</code>)</summary>
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "codeatlas": {
+      "type": "local",
+      "command": ["codeatlas", "serve"],
+      "enabled": true
+    }
+  }
+}
+```
+</details>
+
+<details>
+<summary><b>Claude Code</b> (<code>~/.claude.json</code> или через CLI)</summary>
+
+```sh
+claude mcp add --scope user --transport stdio codeatlas -- codeatlas serve
+```
+
+Или в `~/.claude.json`:
+```json
+{
+  "mcpServers": {
+    "codeatlas": {
+      "type": "stdio",
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
+
+<details>
+<summary><b>OpenAI Codex CLI &amp; Desktop</b> (<code>~/.codex/config.toml</code>)</summary>
+
+```toml
+[mcp_servers.codeatlas]
+command = 'codeatlas'
+args = ['serve']
+```
+</details>
+
+<details>
+<summary><b>Google Antigravity / Cursor / Windsurf / Claude Desktop</b></summary>
+
+- **Antigravity:** `~/.gemini/antigravity/mcp_config.json`
+- **Cursor:** `~/.cursor/mcp.json`
+- **Windsurf:** `~/.codeium/windsurf/mcp_config.json`
+- **Claude Desktop:** `%APPDATA%/Claude/claude_desktop_config.json` (Windows) или `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
+
+```json
+{
+  "mcpServers": {
+    "codeatlas": {
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
+
+<details>
+<summary><b>VS Code / GitHub Copilot MCP</b> (<code>User/mcp.json</code>)</summary>
+
+```json
+{
+  "servers": {
+    "codeatlas": {
+      "type": "stdio",
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
+
+### Инструкции для агентов (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`)
+
+Чтобы агент начинал навигацию с `atlas_context` и читал точечные окна `[read]` вместо выгрузки файлов целиком, установите маркированный блок `<!-- codeatlas:begin -->` локально в репозиторий или глобально:
+
+```sh
+# В конкретный проект (AGENTS.md, CLAUDE.md или GEMINI.md):
+codeatlas --project /path/to/repo install-guide --confirm agents
+
+# Глобально (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.config/opencode/AGENTS.md, ~/.gemini/GEMINI.md):
+codeatlas install-guide --global --confirm detected
+```
+
+---
+
+## 7 инструментов MCP
+
+CodeAtlas намеренно удерживает компактную поверхность из **7 инструментов**, чтобы JSON-схемы не раздували системный промпт агента:
+
+| Инструмент | Назначение |
+| --- | --- |
+| **`atlas_context`** | **Главный инструмент первого хода.** Собирает прогрессивный контекст задачи `L0`–`L4` под строгий бюджет BPE (`[read]`, `[chain]`, `[proof]`, `[focus]`, радиус влияния `hub:N`, релевантные записи `[memory]` и дельту сессии). |
+| **`atlas_inspect`** | Точечная инспекция символа, роута, файла или модуля: поток выполнения (`mode="flow"`), кратчайший путь между двумя символами `A <-> B` (`mode="path"` с параметром `to`), радиус влияния (`"impact"`), `"callers"`, `"callees"`, `"deps"`, `"tests"`, `"symbol"`. |
+| **`atlas_search`** | Быстрый 5-сигнальный гибридный поиск RRF (`"all"`, `"symbol"`, `"semantic"`) без тяжёлых простыней кода. |
+| **`atlas_delta`** | Возвращает только AST-изменения символов, сигнатур, архитектуры и тестов с указанной ревизии или водяного знака сессии. |
+| **`atlas_memory`** | Запись, поиск и архивация долгосрочной памяти проекта (`decision`, `solved_bug`, `known_issue`, `convention`) с привязкой к символам кода. |
+| **`atlas_handoff`** | Передача подзадач (`T-001`) с готовым контекстом и отслеживанием блокировок файлов между несколькими агентами. |
+| **`atlas_refresh`** | Инкрементальное досканирование изменившихся файлов (`mtime + size` stat-skip + параллельный Rayon AST + батчинг ONNX). |
+
+---
+
+## Поддерживаемые языки и фреймворки
+
+- **Языки программирования и шейдеры (Tree-sitter AST + межфайловый резолвер):**
+  - **TypeScript / TSX и JavaScript / JSX** — ES-модули, barrel re-exports (`export * from`), JSONC `tsconfig.json` `paths` и `baseUrl`, Next.js App Router и Server Actions, фронтенд API-вызовы (`apiPost('/api/...')` -> `route.ts`), методы типизированных объектов, привязка тестов Vitest / Jest / Playwright.
+  - **Rust** — мультикрейтовые Cargo workspaces (`::` вызовы между крейтами, `use`-деревья, `pub use` / `pub mod`, команды Tauri `#[tauri::command]`, тесты `#[test]`).
+  - **Go** — пакеты `go.mod`, соседние файлы одного пакета, методы ресиверов `func (s *Store) Method(...)`, вывод типов локальных переменных (`s := pkg.NewStore(...)`), HTTP-роуты `HandleFunc`, `*_test.go`.
+  - **Python** — относительные и пакетные импорты, реэкспорты `__init__.py`, роуты FastAPI, `pytest` / `unittest`.
+  - **Java, Kotlin и C#** — пакеты и пространства имён, статические и пакетные вызовы `ClassName.method()`, построение цепочек между методами при запросах по именам классов, `.csproj` и Gradle.
+  - **C / C++**, **SQL и Prisma** (чтение/мутации моделей БД), **Bash / Shell** (shebang `#!`, `source`), **PowerShell** (`Import-Module`), **HLSL и GLSL**.
+- **DevOps, конфиги и разметка:**
+  - `Dockerfile`, `Caddyfile`, `systemd` (`.service`, `.timer`, `.socket`, `.mount`), `.ini` / `.properties`, `.xml`, `.toml`, `.yaml`, `.json`, `.html`, `.css`, `.md`, `.cmd` / `.bat`, а также скрипты без расширения по `#!`.
+
+---
+
+## Первый запуск (SmartScreen, Gatekeeper и проверка `SHA256SUMS.txt`)
+
+Все релизы CodeAtlas собираются прозрачно в GitHub Actions и снабжены файлом контрольных сумм `SHA256SUMS.txt`.
+
+- **Проверка контрольной суммы:**
+  - Windows (PowerShell): `Get-FileHash .\CodeAtlas_*_x64-setup.exe -Algorithm SHA256`
+  - macOS / Linux: `shasum -a 256 codeatlas-*`
+- **Windows SmartScreen:** open-source сборки пока не подписаны платным EV-сертификатом. Если при первом запуске появится окно защитника Windows SmartScreen, нажмите **Подробнее (More info)** → **Выполнить в любом случае (Run anyway)**.
+- **macOS Gatekeeper:** после переноса `CodeAtlas.app` в `/Applications` снимите атрибут карантина одной командой, если macOS предупредит о неподписанном приложении:
+  ```sh
+  xattr -cr /Applications/CodeAtlas.app
+  ```
+
+---
+
+## Сборка из исходников
+
+```sh
+# 1. Скачать и проверить квантованную INT8 ONNX-модель multilingual-e5-small (~118 МБ)
+python scripts/stage_model.py
+
+# 2. Установить зависимости UI и собрать фронтенд
+npm --prefix ui ci
+npm --prefix ui run build
+
+# 3. Прогнать все автотесты Rust workspace
+cargo test --workspace --locked
+
+# 4. Собрать release CLI/MCP и выполнить end-to-end smoke-тест протокола MCP
+cargo build --release --locked -p codeatlas
+python scripts/smoke.py target/release/codeatlas
+
+# 5. (Опционально) Собрать нативный десктопный установщик (.exe / .dmg / .deb)
+npm --prefix ui run desktop -- build
+```
+
+---
+
+## Приватность, безопасность и лицензия
+
+- **100% оффлайн и редактирование секретов по умолчанию:** никакой телеметрии и сетевых запросов, автоматическая фильтрация `.env`, приватных ключей и токенов до попадания в индекс, защита от обхода симлинков. Подробнее — в [`SECURITY.md`](SECURITY.md).
+- **Лицензия:** распространяется по лицензии **Apache License, Version 2.0 с условием Commons Clause License Condition v1.0** ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
+  Вы и ваша компания можете свободно и бесплатно использовать, дорабатывать, форкать и распространять CodeAtlas для личных и корпоративных задач с сохранением указания авторства (`Sovai-0`), но без права перепродавать сам CodeAtlas как коммерческий продукт или платный облачный сервис.

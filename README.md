@@ -1,78 +1,261 @@
-# CodeAtlas v0.4.3 — AI Context Operating System
+<div align="center">
 
-CodeAtlas is a 100% local context, graph intelligence, memory, and multi-agent coordination layer for **Codex, Antigravity, and Claude Code**. The desktop app, CLI, and 7-tool stdio MCP server share one Rust engine, SQLite v2 index, real `o200k_base` BPE token budgeter, and bundled offline multilingual ONNX semantic model (`multilingual-e5-small` INT8) — zero API keys or cloud calls required.
+<img src="apps/desktop/icons/icon.png" alt="CodeAtlas Logo" width="84" height="84" />
 
-## Quick Workflow (Desktop + Codex)
+# CodeAtlas
 
-1. Open `codeatlas-desktop.exe` and click **+ Add repositories…** (supports `Ctrl+Click` multi-folder selection).
-2. All added repositories (up to 50 simultaneously) are indexed locally into `<repo>/.codeatlas/index.db` (automatically adding `.codeatlas/` to the repository's `.gitignore` and `.git/info/exclude` so Git trees stay clean and bundlers like Next.js Turbopack never scan live SQLite WAL files) and stay watched in real time via OS filesystem notifications (`notify`) while the app is open or minimized to the Windows system tray.
-3. Open a Codex chat directly inside any indexed repository folder (or inside an umbrella workspace folder containing multiple indexed child repositories) — the global `codeatlas serve` entry automatically detects `.codeatlas/index.db`, exposes the 7 MCP tools, and guides the agent to start with `atlas_context` and read the cited `[read]` windows.
+**100% Local AI Context OS & Polyglot AST Code Graph for Coding Agents**
 
-## Run & Build
+[![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=166b83)](https://github.com/Sovai-0/CodeAtlas/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/Sovai-0/CodeAtlas/build.yml?label=build)](https://github.com/Sovai-0/CodeAtlas/actions)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-237557)](#30-second-quickstart)
+[![Privacy](https://img.shields.io/badge/100%25%20Local-Offline%20ONNX-2d3544)](SECURITY.md)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Commons%20Clause-4c566a)](LICENSE)
 
-```sh
-python scripts/stage_model.py
-npm --prefix ui ci
-cargo test --workspace --locked
-cargo build --release -p codeatlas --locked
-npm --prefix ui run desktop -- build --bundles nsis
-```
+**English** · [**Русский (README.ru.md)**](README.ru.md)
 
-The slim Windows NSIS installer (~100 MiB, WebView2 bootstrapper) bundles `codeatlas-desktop.exe`, `codeatlas.exe` (CLI + MCP stdio server), and the local quantized INT8 embedding model. Closing the window hides CodeAtlas to the system tray so background watchers keep updating all enabled repositories; left-click the tray icon to restore the dashboard, or use **Remove** on a repository to stop watching and optionally delete `.codeatlas/`.
+Give **OpenCode, Claude Code, OpenAI Codex, Antigravity, Cursor, Windsurf, and VS Code** instant structural understanding of your codebase on turn 1 — with **zero cloud calls, zero API keys, and up to 57% fewer exploratory shell turns**.
 
-## CLI & MCP Configuration
+<br />
 
-```sh
-codeatlas --project /path/to/repo index
-codeatlas --project /path/to/repo --format acf context "почему слетает авторизация" --level L2
-codeatlas --project /path/to/repo --format acf flow refreshAccessToken
-codeatlas --project /path/to/repo --format acf delta --session codex-1
-```
+<img src="docs/hero-banner.svg" alt="CodeAtlas Architecture & ACF Context Pack" width="100%" />
 
-### Codex (`~/.codex/config.toml`, one global entry)
-```toml
-[mcp_servers.codeatlas]
-command = 'C:\Users\<you>\AppData\Local\CodeAtlas\codeatlas.exe'
-args = ['serve']
-```
-Without `--project`, the server checks its working directory and parent directories up to the nearest Git root for `.codeatlas/index.db`; if none is found directly, it also auto-discovers indexed child repositories up to 3 directory levels below `<cwd>` (for umbrella workspaces such as `Workspace/Repo/*`, accepting short repository names or relative paths in `project` without sticky cross-repo caching). In completely unindexed folders it returns an empty tool list and never creates `.codeatlas/` behind your back. Start a new chat (or restart Codex) after indexing a folder for the first time.
+</div>
 
-### Antigravity / Claude Code (`mcp_config.json`)
+---
+
+## Why CodeAtlas?
+
+Modern coding agents re-send the entire conversation history (30,000–150,000+ tokens) on **every tool call**. When an agent does 8–15 blind `rg` searches and dumps whole 600-line files into context — especially on symptom queries or cross-lingual prompts where keywords don't match literal function names — it burns your token quota and misses cross-file side effects.
+
+**CodeAtlas replaces blind grep loops with one local `atlas_context` call (~400–1,100 real `o200k_base` BPE tokens):**
+- **AST-Aligned `[read]` Windows:** Exact `file:start-end` line ranges snapped to Tree-sitter function boundaries.
+- **End-to-End `[chain]` & 1-Line `[proof]` Evidence:** Traces HTTP routes / UI wrappers -> business logic -> DB mutations -> existing integration tests, citing key guards and assertions inline.
+- **5-Signal Hybrid + Offline Multilingual Semantic Search:** Combines exact identifier matching, SQLite FTS5 BM25, a **bundled quantized INT8 `multilingual-e5-small` ONNX model** (understand prompts in English, Russian, German, Chinese, Spanish, etc. against English code), 1-hop graph neighbors, and memory anchors via Reciprocal Rank Fusion (RRF).
+- **Persistent Project Memory & Multi-Agent Handoff (`.codeatlas/memory/`):** Stores Git-friendly `decisions.jsonl`, `solved_bugs.jsonl`, and `conventions.json` with automatic symbol-signature staleness verification (`!verify:signature_changed`), plus AST session deltas (`atlas_delta`).
+- **Set-and-Forget Global MCP Server:** One global `codeatlas serve` config works across all your repositories via `<cwd>` walking, umbrella multi-repo discovery, `MCP roots/list`, and the shared project registry — while exposing **`0` tools** in unindexed folders and never creating `.codeatlas/` unprompted.
+
+### Measured Impact
+
+| Benchmark Suite | Without CodeAtlas (`rg` + file reads) | With CodeAtlas (`L2` ACF) | Delta |
+| --- | --- | --- | --- |
+| **Live Headless Agent Runs** (zero-filename symptom tasks, 18 live chats up to 1,190 files) | 4–7 exploratory shell commands, 26.8 KB raw stdout | **2–3 targeted reads**, 14.8 KB stdout | **−40% to −57% shell commands**, **−45% raw stdout** |
+| **1,247-File Next.js + TS + Prisma Monolith** (6 tasks, `o200k_base` BPE) | 0 / 15 cross-lingual path recall · 8,895 BPE tokens | **15 / 15 (100%) recall** · 6,987 BPE tokens | **−21.5% vs `rg`**, **−70.4% vs raw JSON snippets** |
+| **61-File C++ + TS + Python Client** (`o200k_base` BPE) | 0 / 5 symptom recall · 5,371 BPE tokens | **4 / 5 (80%) recall** · 2,799 BPE tokens | **−47.9% retrieval BPE tokens** |
+| **Session Repeat / Incremental Edit (`atlas_delta`)** | Re-reads full files (2,000–8,000 tokens) | AST symbol diff (`repeat=1` / `atlas_delta`) | **~35–120 BPE tokens (−93%)** |
+
+*(Full methodology and reproducible harnesses in [`VERIFICATION.md`](VERIFICATION.md), [`scripts/agent_bench.py`](scripts/agent_bench.py), and [`scripts/live_codex_ab.py`](scripts/live_codex_ab.py).)*
+
+---
+
+## 30-Second Quickstart
+
+### 1. Install CodeAtlas
+Download the latest prebuilt package for your OS from [**GitHub Releases**](https://github.com/Sovai-0/CodeAtlas/releases):
+
+| Platform | Desktop App + Tray Watcher + CLI | Headless CLI + Offline ONNX Archive |
+| --- | --- | --- |
+| **Windows x64** | `CodeAtlas_<ver>_x64-setup.exe` | `codeatlas-windows-x64.zip` |
+| **macOS (Apple Silicon)** | `CodeAtlas_<ver>_aarch64.dmg` | `codeatlas-macos-arm64.tar.gz` |
+| **Linux x64** | `CodeAtlas_<ver>_amd64.deb` | `codeatlas-linux-x64.tar.gz` |
+
+Both the Desktop installer and the portable archive bundle the `codeatlas` CLI/MCP binary **and** the offline INT8 `multilingual-e5-small` ONNX model — no Python or HuggingFace download required at runtime.
+
+### 2. Index Your Repository
+- **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db`, automatically adds `.codeatlas/` to `.gitignore` and `.git/info/exclude`, and keeps watching file changes in real time from the system tray.
+- **Or via Terminal CLI:**
+  ```sh
+  codeatlas --project /path/to/your-repo index
+  ```
+
+### 3. Connect Your Coding Agents in 1 Click
+- **Desktop App:** Click **Connect Agents** to automatically register `codeatlas serve`, add `codeatlas` to your `PATH`, and optionally add global workflow instructions.
+- **Or via Terminal CLI:**
+  ```sh
+  # Auto-detect installed agents (OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, VS Code),
+  # add `codeatlas` to your user PATH, and install global agent workflow rules:
+  codeatlas setup --global-guide --add-path
+
+  # Or target a specific client (non-destructive merge into existing config):
+  codeatlas setup --client opencode
+  codeatlas setup --client claude
+  codeatlas setup --client codex
+  ```
+
+---
+
+## Manual MCP Configuration Reference
+
+Every agent uses a **single global `codeatlas serve` entry** (no hardcoded `--project` path needed). Replace `<path-to-codeatlas>` with `codeatlas` (once added to `PATH`) or the full binary path.
+
+<details open>
+<summary><b>OpenCode</b> (<code>~/.config/opencode/opencode.json</code>)</summary>
+
 ```json
 {
-  "mcpServers": {
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
     "codeatlas": {
-      "command": "C:/Users/<you>/AppData/Local/CodeAtlas/codeatlas.exe",
-      "args": ["serve", "--project", "/path/to/repo"]
+      "type": "local",
+      "command": ["codeatlas", "serve"],
+      "enabled": true
     }
   }
 }
 ```
-*(Or click **Copy MCP JSON / Copy Codex TOML** directly inside the CodeAtlas desktop sidebar.)*
+</details>
 
-Optionally, click **Add block** (`AGENTS.md` / `CLAUDE.md`) in the desktop sidebar or run `codeatlas --project /path/to/repo install-guide --confirm agents` (`claude` for `CLAUDE.md`) to install or refresh the marked CodeAtlas workflow rules in place.
+<details>
+<summary><b>Claude Code</b> (<code>~/.claude.json</code> or CLI)</summary>
 
-## Core Capabilities
+```sh
+claude mcp add --scope user --transport stdio codeatlas -- codeatlas serve
+```
 
-- **Language & DevOps Universality (`ANALYZER_VERSION = 3`), Live Embedding Progress, `[memory]` Quota & OOP Method Resolution (`v0.4.3`):**
-  - Full Tree-sitter AST analysis & cross-file resolution for **Go** (`go.mod` packages, same-package siblings, typed receiver methods `func (s *Store) Reserve(...)`, HTTP routes, `*_test.go`), **Shell / Bash**, **PowerShell**, and native **HLSL / GLSL** shaders, plus automatic `#!` shebang detection for extensionless scripts and structured DevOps/config extractors (`systemd` `.service`/`.timer`/`.socket`/`.mount`, `Dockerfile`, `Caddyfile`, `.ini`/`.properties`, `.csproj`/`.xml`, `.gradle`, `.cmd`/`.bat`, `.mcmeta`).
-  - Anti-hijack hybrid search calibration (prevents zero-overlap semantic vector neighbors from displacing strong multi-term lexical hits), static/same-package `ClassName.method()` call resolution for Java/Kotlin/C#, and OOP class-only query method targeting (automatically resolving active member methods for `[chain]` bridging and `[read]` spans).
-  - Live `embedding M/N` progress bar during ONNX symbol vectorization and a `~28%` token quota on `[memory]` in compact `L1`–`L4` budgets so recalled notes never starve code focus or micro-proofs.
-- **Umbrella Multi-Repository MCP Auto-Discovery, Root `.gitignore` Hygiene & Long-Query Identifier Boost (`v0.4.2`):**
-  - Automatically discovers nested indexed child repositories up to 3 levels deep inside umbrella workspaces (e.g. `Workspace/Repo/*`), exposes all 7 MCP tools to Codex, accepts short repository names or relative paths in `project`, and avoids sticky cross-repo caching when `project` is omitted.
-  - Automatically ensures `.codeatlas/` is listed in the repository's `.gitignore` and `.git/info/exclude` (preserving `CRLF`/`LF` without duplicates) so `git status` stays clean and bundlers like Next.js 16 Turbopack never scan live `.codeatlas/index.db-shm` WAL files during `next build`.
-  - Prioritizes and resolves exact `camelCase` / `snake_case` code identifiers (across symbol names, signatures, fields, and function bodies) so 12–15 word multi-topic queries never drown out specific identifiers, plus adds post-`git merge` / `stale=1` refresh hints.
-- **Concurrent Multi-Repository Background Watching (`v0.4.1`):** Watches up to 50 repositories in parallel (`notify::RecommendedWatcher` per repository) with automatic catch-up checks on startup and a serialized `update_gate` queue that prevents CPU and ONNX contention during simultaneous updates or branch switches.
-- **Progressive Context (`L0`–`L4`), `[proof]` Evidence & AST-Aligned `[read]` (`v0.4.0`):**
-  - `L2` packs include `[read]` windows (snapped to exact AST function boundaries for medium functions and adaptive windows for large ones), `[chain]` execution paths from entrypoints/routes down to DB reads/writes and relevant tests, `[proof]` single-line source evidence (guards, mutations, test assertions), and `[focus]` symbol boundaries (`hub:N` blast-radius badges and `<- impact` caller sites on edit queries).
-  - `L0` provides an architectural map of `[subsystems]` dependencies and high-centrality `[hubs]` (God Nodes).
-- **Weighted Shortest-Path Graph Bridging (`A ↔ B`):** Bi-directional / weighted Dijkstra pathfinding automatically bridges two symbols inside `atlas_context` and via optional `to` (`mode = "path"`) in `atlas_inspect` while keeping the MCP surface strictly at **7 tools** (`atlas_context`, `atlas_inspect`, `atlas_search`, `atlas_delta`, `atlas_memory`, `atlas_handoff`, `atlas_refresh`).
-- **Static Resolver v2 (`ANALYZER_VERSION = 2`):** Resolves Rust multi-crate Cargo workspaces (`::` cross-crate calls, `use` trees, `pub use` / `pub mod` re-exports), custom `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` & `baseUrl` (JSONC), frontend HTTP wrappers & template URLs (`apiPost('/api/...')`, `` `/api/items/${id}` `` → `route.ts`), Prisma mutations, and typed receiver method calls (`svc: BookingService` → `BookingService.method`).
-- **5-Signal Hybrid + Offline Multilingual Semantic Search:** Combines exact/identifier symbol matching, AST-aware FTS5 BM25, local INT8 `multilingual-e5-small` embeddings (supporting cross-lingual Russian/English symptom queries), 1-hop graph propagation, and memory anchors via Reciprocal Rank Fusion (RRF).
-- **Persistent Project Memory & Agent Handoff (`.codeatlas/memory/`):** Stores Git-friendly `decisions.jsonl`, `solved_bugs.jsonl`, `known_issues.jsonl`, and `conventions.json` with symbol anchor staleness checks, session watermarks (`atlas_delta`), and scoped multi-agent handoffs (`T-XXX`).
+Or in `~/.claude.json`:
+```json
+{
+  "mcpServers": {
+    "codeatlas": {
+      "type": "stdio",
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
 
-## Verification & Benchmarks
+<details>
+<summary><b>OpenAI Codex CLI &amp; Desktop</b> (<code>~/.codex/config.toml</code>)</summary>
 
-- Protocol smoke test (all 7 MCP tools): `python scripts/smoke.py target/release/codeatlas.exe`
-- Retrieval recall & BPE token benchmark: `python scripts/agent_bench.py target/release/codeatlas.exe`
-- Reproducible live Codex A/B harness: `python scripts/live_codex_ab.py` (detailed release verification notes in [VERIFICATION.md](VERIFICATION.md))
+```toml
+[mcp_servers.codeatlas]
+command = 'codeatlas'
+args = ['serve']
+```
+</details>
+
+<details>
+<summary><b>Google Antigravity / Cursor / Windsurf / Claude Desktop</b></summary>
+
+- **Antigravity:** `~/.gemini/antigravity/mcp_config.json`
+- **Cursor:** `~/.cursor/mcp.json`
+- **Windsurf:** `~/.codeium/windsurf/mcp_config.json`
+- **Claude Desktop:** `%APPDATA%/Claude/claude_desktop_config.json` (Windows) or `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
+
+```json
+{
+  "mcpServers": {
+    "codeatlas": {
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
+
+<details>
+<summary><b>VS Code / GitHub Copilot MCP</b> (<code>User/mcp.json</code>)</summary>
+
+```json
+{
+  "servers": {
+    "codeatlas": {
+      "type": "stdio",
+      "command": "codeatlas",
+      "args": ["serve"]
+    }
+  }
+}
+```
+</details>
+
+### Agent Workflow Instructions (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`)
+
+To teach agents to open with `atlas_context` and read `[read]` windows instead of running blind searches, install the marked `<!-- codeatlas:begin -->` block either per repository or globally:
+
+```sh
+# Per-repository (AGENTS.md, CLAUDE.md, or GEMINI.md):
+codeatlas --project /path/to/repo install-guide --confirm agents
+
+# Global user rules (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.config/opencode/AGENTS.md, ~/.gemini/GEMINI.md):
+codeatlas install-guide --global --confirm detected
+```
+
+---
+
+## The 7 MCP Tools
+
+CodeAtlas deliberately keeps its MCP surface compact (**7 tools**) so tool schemas never bloat your agent's system prompt:
+
+| Tool | Purpose |
+| --- | --- |
+| **`atlas_context`** | **Primary turn-1 tool.** Builds progressive `L0`–`L4` task context under a strict `o200k_base` BPE budget (`[read]`, `[chain]`, `[proof]`, `[focus]`, `hub:N` blast radius, recalled `[memory]`, and session delta). |
+| **`atlas_inspect`** | Deep-dive a symbol, route, file, or module: execution trace (`mode="flow"`), shortest structural path `A <-> B` (`mode="path"` with `to`), blast radius (`"impact"`), `"callers"`, `"callees"`, `"deps"`, `"tests"`, or `"symbol"`. |
+| **`atlas_search`** | Fast 5-signal hybrid RRF search (`"all"`, `"symbol"`, or `"semantic"`) without dumping raw file blobs. |
+| **`atlas_delta`** | Returns only AST symbol, signature, architecture, and test changes since a revision or agent session watermark. |
+| **`atlas_memory`** | Record, search, list, or archive persistent project notes (`decision`, `solved_bug`, `known_issue`, `convention`) anchored to live code symbols. |
+| **`atlas_handoff`** | Create, claim, and complete scoped multi-agent subtasks (`T-001`) with file lock conflict tracking across agents. |
+| **`atlas_refresh`** | Incrementally re-scan changed files (`mtime + size` stat-skip + parallel Rayon AST + ONNX batching). |
+
+---
+
+## Supported Languages & Framework Intelligence
+
+- **Code & Systems (Tree-sitter AST + Cross-File Resolution):**
+  - **TypeScript / TSX & JavaScript / JSX** — ES modules, barrel re-exports (`export * from`), JSONC `tsconfig.json` `paths` & `baseUrl`, Next.js App Router & Server Actions, frontend `fetch` / API route wrappers (`apiPost('/api/...')` -> `route.ts`), typed receiver calls, Vitest/Jest/Playwright test links.
+  - **Rust** — Multi-crate Cargo workspaces (`::` cross-crate calls, `use` trees, `pub use` / `pub mod` re-exports, Tauri `#[tauri::command]` bindings, `#[test]` links).
+  - **Go** — `go.mod` packages, same-package sibling files, typed receiver methods `func (s *Store) Method(...)`, function-wide short-var type inference (`s := pkg.NewStore(...)`), `http.HandleFunc` routes, `*_test.go`.
+  - **Python** — Relative & package imports, `__init__.py` re-exports, FastAPI routes, `pytest` / `unittest`.
+  - **Java, Kotlin & C#** — Packages/namespaces, same-package static & instance `ClassName.method()` resolution, OOP class-to-method `[chain]` bridging, `.csproj` project references, Gradle dependencies.
+  - **C / C++**, **SQL & Prisma Schemas** (model reads/writes inferred across services), **Bash / Shell** (`#` shebangs, `source`), **PowerShell** (`Import-Module`), **HLSL & GLSL Shaders**.
+- **DevOps, Config & Markup Extractors:**
+  - `Dockerfile`, `Caddyfile`, `systemd` (`.service`, `.timer`, `.socket`, `.mount`), `.ini` / `.properties`, `.xml`, `.toml`, `.yaml`, `.json`, `.html`, `.css`, `.md`, Windows `.cmd` / `.bat`, and extensionless `#!` scripts.
+
+---
+
+## First-Run Notes (SmartScreen, Gatekeeper & Checksums)
+
+CodeAtlas releases are built transparently on GitHub Actions and include a `SHA256SUMS.txt` manifest on every release.
+
+- **Checksum Verification:**
+  - Windows (PowerShell): `Get-FileHash .\CodeAtlas_*_x64-setup.exe -Algorithm SHA256`
+  - macOS / Linux: `shasum -a 256 codeatlas-*`
+- **Windows SmartScreen:** Open-source builds are not EV-signed yet. If Windows SmartScreen appears on first launch, click **More info** -> **Run anyway**.
+- **macOS Gatekeeper:** After dragging `CodeAtlas.app` to `/Applications`, clear the quarantine attribute once if macOS blocks opening an unsigned app:
+  ```sh
+  xattr -cr /Applications/CodeAtlas.app
+  ```
+
+---
+
+## Build from Source
+
+```sh
+# 1. Stage the quantized INT8 multilingual-e5-small ONNX model (~118 MB)
+python scripts/stage_model.py
+
+# 2. Install UI dependencies & verify TypeScript + Vite production bundle
+npm --prefix ui ci
+npm --prefix ui run build
+
+# 3. Run all Rust workspace unit & integration tests
+cargo test --workspace --locked
+
+# 4. Build release CLI/MCP server & run end-to-end 7-tool stdio MCP smoke test
+cargo build --release --locked -p codeatlas
+python scripts/smoke.py target/release/codeatlas
+
+# 5. (Optional) Build native desktop installer (.exe / .dmg / .deb)
+npm --prefix ui run desktop -- build
+```
+
+---
+
+## Privacy, Security & License
+
+- **100% Offline & Redacted by Default:** No telemetry, no external network requests, automatic `.env` / key / token redaction before indexing, and strict symlink traversal protection. See [`SECURITY.md`](SECURITY.md) for details.
+- **License:** Licensed under the **Apache License, Version 2.0 with Commons Clause License Condition v1.0** ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
+  You and your company are completely free to use, modify, fork, and redistribute CodeAtlas internally or publicly with attribution — you simply may not rebrand and sell CodeAtlas itself as a commercial product or paid hosted service.

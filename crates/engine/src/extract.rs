@@ -1238,7 +1238,10 @@ fn collect_local_var_type(node: Node<'_>, source: &str, out: &mut BTreeMap<Strin
             }
         }
         if val.kind() == "unary_expression" {
-            if let Some(inner) = val.child_by_field_name("operand").or_else(|| val.named_child(0)) {
+            if let Some(inner) = val
+                .child_by_field_name("operand")
+                .or_else(|| val.named_child(0))
+            {
                 val = inner;
             }
         }
@@ -1251,7 +1254,10 @@ fn collect_local_var_type(node: Node<'_>, source: &str, out: &mut BTreeMap<Strin
             val.child_by_field_name("function").map(|c| {
                 let fn_txt = text(c, source);
                 let tail = fn_txt.rsplit([':', '.']).next().unwrap_or(fn_txt);
-                if let Some(rest) = tail.strip_prefix("New").filter(|r| r.starts_with(char::is_uppercase)) {
+                if let Some(rest) = tail
+                    .strip_prefix("New")
+                    .filter(|r| r.starts_with(char::is_uppercase))
+                {
                     rest
                 } else {
                     fn_txt.split("::").next().unwrap_or_default()
@@ -1281,10 +1287,7 @@ fn go_receiver_info<'a>(node: Node<'_>, source: &'a str) -> Option<(Option<&'a s
 fn default_go_pkg_alias(module: &str) -> &str {
     let mut parts = module.rsplit('/');
     let last = parts.next().unwrap_or(module);
-    if last.len() >= 2
-        && last.starts_with('v')
-        && last[1..].chars().all(|c| c.is_ascii_digit())
-    {
+    if last.len() >= 2 && last.starts_with('v') && last[1..].chars().all(|c| c.is_ascii_digit()) {
         if let Some(prev) = parts.next() {
             if !prev.is_empty() {
                 return prev;
@@ -1459,9 +1462,7 @@ fn record_shell_command(
         let mut cursor = node.walk();
         let args: Vec<&str> = node
             .named_children(&mut cursor)
-            .filter(|c| {
-                c.id() != name_node.id() && !c.kind().ends_with("redirect")
-            })
+            .filter(|c| c.id() != name_node.id() && !c.kind().ends_with("redirect"))
             .map(|c| text(c, source).trim())
             .collect();
         if matches!(cmd, "source" | ".") {
@@ -1499,9 +1500,9 @@ fn record_shell_command(
         }
     } else if builder.language() == "PowerShell" {
         let mut cursor = node.walk();
-        let is_dot_sourced = node.named_children(&mut cursor).any(|c| {
-            c.kind() == "command_invokation_operator" && text(c, source).trim() == "."
-        });
+        let is_dot_sourced = node
+            .named_children(&mut cursor)
+            .any(|c| c.kind() == "command_invokation_operator" && text(c, source).trim() == ".");
         let Some(cmd_node) = node.child_by_field_name("command_name") else {
             return;
         };

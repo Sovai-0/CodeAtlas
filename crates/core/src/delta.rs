@@ -149,6 +149,8 @@ pub(crate) fn record_session_context(
     if clean_id.is_empty() {
         return Ok(());
     }
+    let clean_root = project_root(root)?;
+    let root = clean_root.as_path();
     validate_index_dir(root)?;
     let mut sessions = read_sessions(root)?;
     let state = sessions.entry(clean_id.to_string()).or_default();

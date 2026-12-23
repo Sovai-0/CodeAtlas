@@ -19,7 +19,8 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, State, WindowEvent,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size, State, WebviewWindow,
+    Window, WindowEvent,
 };
 
 type AppResult<T> = Result<T, String>;
@@ -594,8 +595,144 @@ fn remove_project(
     }))
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SavedWindowState {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    #[serde(default)]
+    has_position: bool,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl Default for SavedWindowState {
+    fn default() -> Self {
+        Self {
+            width: 1320,
+            height: 850,
+            x: 0,
+            y: 0,
+            has_position: false,
+            maximized: false,
+        }
+    }
+}
+
+struct WindowTracker {
+    path: PathBuf,
+    state: Mutex<SavedWindowState>,
+}
+
+impl WindowTracker {
+    fn load(path: PathBuf) -> Self {
+        let state = fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SavedWindowState>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            state: Mutex::new(state),
+        }
+    }
+
+    fn update_metrics(
+        &self,
+        is_min: bool,
+        is_max: bool,
+        pos: Option<PhysicalPosition<i32>>,
+        size: Option<PhysicalSize<u32>>,
+    ) {
+        if is_min {
+            return;
+        }
+        let mut s = self.state.lock().unwrap();
+        s.maximized = is_max;
+        if !is_max {
+            if let Some(sz) = size {
+                if sz.width >= 600 && sz.height >= 450 {
+                    s.width = sz.width;
+                    s.height = sz.height;
+                }
+            }
+            if let Some(p) = pos {
+                if p.x > -25_000 && p.y > -25_000 {
+                    s.x = p.x;
+                    s.y = p.y;
+                    s.has_position = true;
+                }
+            }
+        }
+    }
+
+    fn capture_webview(&self, win: &WebviewWindow) {
+        self.update_metrics(
+            win.is_minimized().unwrap_or(false),
+            win.is_maximized().unwrap_or(false),
+            win.outer_position().ok(),
+            win.inner_size().ok(),
+        );
+    }
+
+    fn capture_window(&self, win: &Window) {
+        self.update_metrics(
+            win.is_minimized().unwrap_or(false),
+            win.is_maximized().unwrap_or(false),
+            win.outer_position().ok(),
+            win.inner_size().ok(),
+        );
+    }
+
+    fn flush(&self) {
+        if let Some(parent) = self.path.parent() {
+            if fs::create_dir_all(parent).is_ok() {
+                let snapshot = self.state.lock().unwrap().clone();
+                if let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) {
+                    let _ = fs::write(&self.path, bytes);
+                }
+            }
+        }
+    }
+
+    fn restore(&self, win: &WebviewWindow) {
+        let s = self.state.lock().unwrap().clone();
+        if s.width >= 600 && s.height >= 450 {
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(s.width, s.height)));
+        }
+        let pos_on_monitor = s.has_position
+            && win.available_monitors().ok().is_some_and(|monitors| {
+                monitors.iter().any(|m| {
+                    let mp = m.position();
+                    let ms = m.size();
+                    let right = mp.x + (ms.width as i32);
+                    let bottom = mp.y + (ms.height as i32);
+                    let anchor_x = s.x.saturating_add(120);
+                    let anchor_y = s.y.saturating_add(60);
+                    anchor_x >= mp.x && anchor_x < right && anchor_y >= mp.y && anchor_y < bottom
+                })
+            });
+        if pos_on_monitor {
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(s.x, s.y)));
+        } else {
+            let _ = win.center();
+        }
+        if s.maximized {
+            let _ = win.maximize();
+        }
+    }
+}
+
 #[tauri::command]
-fn quit_app(app: AppHandle, workspace: State<'_, Workspace>) {
+fn quit_app(
+    app: AppHandle,
+    workspace: State<'_, Workspace>,
+    win_tracker: State<'_, WindowTracker>,
+) {
+    if let Some(window) = app.get_webview_window("main") {
+        win_tracker.capture_webview(&window);
+    }
+    win_tracker.flush();
     workspace.stop_all();
     app.exit(0);
 }
@@ -723,55 +860,53 @@ fn set_auto_update(
 }
 
 #[tauri::command]
-fn mcp_config_snippet(workspace: State<'_, Workspace>) -> AppResult<Value> {
-    let session = workspace.session()?;
-    let root = session.root.display().to_string();
-    let root_slash = root.replace('\\', "/");
-    let exe_name = if cfg!(windows) {
-        "codeatlas.exe"
-    } else {
-        "codeatlas"
-    };
-    let cli_path = std::env::current_exe()
-        .ok()
-        .and_then(|exe| {
-            let dir = exe.parent()?;
-            let sibling = dir.join(exe_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-            let resources = dir.join("resources").join(exe_name);
-            if resources.is_file() {
-                return Some(resources);
-            }
-            None
-        })
-        .unwrap_or_else(|| PathBuf::from(exe_name));
+fn mcp_config_snippet() -> AppResult<Value> {
+    let cli_path = atlas_core::setup::resolve_cli_binary();
     let cli_str = cli_path.display().to_string();
-    let cli_slash = cli_str.replace('\\', "/");
-
-    let json_snippet = serde_json::to_string_pretty(&json!({
-        "mcpServers": {
-            "codeatlas": {
-                "command": cli_slash,
-                "args": ["serve", "--project", root_slash]
-            }
-        }
-    }))
-    .unwrap_or_default();
-
-    // Codex: one global entry without --project; the server auto-detects the indexed
-    // workspace per chat and stays silent in folders without `.codeatlas/index.db`.
-    let toml_snippet = format!(
-        "[mcp_servers.codeatlas]\ncommand = '{}'\nargs = ['serve']\n",
-        cli_str.replace('\'', "''"),
+    let json_snippet = atlas_core::setup::render_client_snippet(
+        atlas_core::setup::AgentClient::Antigravity,
+        &cli_path,
+    );
+    let toml_snippet =
+        atlas_core::setup::render_client_snippet(atlas_core::setup::AgentClient::Codex, &cli_path);
+    let opencode_snippet = atlas_core::setup::render_client_snippet(
+        atlas_core::setup::AgentClient::OpenCode,
+        &cli_path,
     );
 
     Ok(json!({
         "binary": cli_str,
         "json": json_snippet,
         "toml": toml_snippet,
+        "opencode": opencode_snippet,
     }))
+}
+
+#[tauri::command]
+fn agent_setup_status() -> AppResult<Value> {
+    let overview = atlas_core::setup::setup_overview().map_err(error)?;
+    to_value(overview).map_err(error)
+}
+
+#[tauri::command]
+fn connect_agent_clients(client: String) -> AppResult<Value> {
+    let cli_path = atlas_core::setup::resolve_cli_binary();
+    let configured =
+        atlas_core::setup::configure_agent_clients(&client, &cli_path, false).map_err(error)?;
+    to_value(configured).map_err(error)
+}
+
+#[tauri::command]
+fn install_global_guide(target: String) -> AppResult<Value> {
+    let installed = atlas_core::setup::install_global_agent_guide(&target).map_err(error)?;
+    to_value(installed).map_err(error)
+}
+
+#[tauri::command]
+fn add_cli_to_path() -> AppResult<Value> {
+    let cli_path = atlas_core::setup::resolve_cli_binary();
+    let status = atlas_core::setup::install_cli_to_path(&cli_path).map_err(error)?;
+    to_value(status).map_err(error)
 }
 
 async fn with_project<T, F>(workspace: State<'_, Workspace>, action: F) -> AppResult<Value>
@@ -895,7 +1030,14 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let recents_path = app.path().app_config_dir()?.join("projects.json");
+            let config_dir = app.path().app_config_dir()?;
+            let win_tracker = WindowTracker::load(config_dir.join("window-state.json"));
+            if let Some(main_win) = app.get_webview_window("main") {
+                win_tracker.restore(&main_win);
+            }
+            app.manage(win_tracker);
+
+            let recents_path = config_dir.join("projects.json");
             let mut recents: Vec<ProjectEntry> = fs::read(&recents_path)
                 .ok()
                 .and_then(|data| serde_json::from_slice(&data).ok())
@@ -931,6 +1073,11 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main(app),
                     "quit" => {
+                        let tracker = app.state::<WindowTracker>();
+                        if let Some(window) = app.get_webview_window("main") {
+                            tracker.capture_webview(&window);
+                        }
+                        tracker.flush();
                         app.state::<Workspace>().stop_all();
                         app.exit(0);
                     }
@@ -943,9 +1090,24 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() == "main" {
+                let tracker = window.state::<WindowTracker>();
+                match event {
+                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                        tracker.capture_window(window);
+                    }
+                    WindowEvent::Focused(false) => {
+                        tracker.capture_window(window);
+                        tracker.flush();
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        tracker.capture_window(window);
+                        tracker.flush();
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    _ => {}
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -961,6 +1123,10 @@ fn main() {
             cancel_index,
             set_auto_update,
             mcp_config_snippet,
+            agent_setup_status,
+            connect_agent_clients,
+            install_global_guide,
+            add_cli_to_path,
             project_overview,
             project_graph,
             project_search,

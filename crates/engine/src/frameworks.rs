@@ -645,9 +645,9 @@ fn dockerfile_facts(builder: &mut AnalysisBuilder, source: &str, file: &str) {
             "ENTRYPOINT" | "CMD" => {
                 let rest = trimmed[instr.len()..].trim();
                 builder.add_entry_point(instr, None, line, line);
-                for tok in rest.split(|c: char| {
-                    c.is_whitespace() || matches!(c, '[' | ']' | '"' | '\'' | ',')
-                }) {
+                for tok in rest
+                    .split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '"' | '\'' | ','))
+                {
                     if (tok.ends_with(".sh") || tok.ends_with(".py") || tok.contains('/'))
                         && !matches!(tok, "/bin/sh" | "/bin/bash")
                     {
@@ -996,16 +996,8 @@ fn looks_like_sql(text: &str) -> bool {
 fn comment_syntax(language: &str) -> CommentSyntax {
     match language {
         "Python" => CommentSyntax::HashAndTripleQuote,
-        "GDScript"
-        | "YAML"
-        | "TOML"
-        | "Godot resource"
-        | "Shell"
-        | "PowerShell"
-        | "Systemd"
-        | "INI"
-        | "Dockerfile"
-        | "Caddyfile" => CommentSyntax::HashOnly,
+        "GDScript" | "YAML" | "TOML" | "Godot resource" | "Shell" | "PowerShell" | "Systemd"
+        | "INI" | "Dockerfile" | "Caddyfile" => CommentSyntax::HashOnly,
         "SQL" => CommentSyntax::SqlDashAndBlock,
         "Lua" => CommentSyntax::LuaDashAndBracket,
         "HTML" | "XML" => CommentSyntax::HtmlComment,
