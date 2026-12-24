@@ -14,7 +14,7 @@ ndarray = "0.17"
 ort = { version = "2.0.0-rc.10", default-features = false, features = ["std", "ndarray", "download-binaries", "copy-dylibs", "tls-native"] }
 rayon = "1"
 regex = "1"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
