@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.Sovai-0/codeatlas",
-  "description": "100% local AI Context OS & polyglot AST code graph MCP server with offline multilingual ONNX search.",
+  "description": "AST code graph, smart BPE context packer & project memory MCP server with multilingual ONNX search (runs locally).",
   "version": "0.5.0",
   "repository": {
     "url": "https://github.com/Sovai-0/CodeAtlas",

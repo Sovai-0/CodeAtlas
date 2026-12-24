@@ -27,7 +27,7 @@
 
   <rect x="28" y="238" width="430" height="204" rx="12" fill="#162229" stroke="#2c5e56" stroke-width="1.5"/>
   <circle cx="50" cy="264" r="6" fill="#91e3cb"/>
-  <text x="66" y="269" fill="#91e3cb" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="700">WITH CODEATLAS · 1 TURN · 100% LOCAL &amp; OFFLINE</text>
+  <text x="66" y="269" fill="#91e3cb" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="700">WITH CODEATLAS · 1 TURN · AST GRAPH &amp; LOCAL ONNX</text>
   <g fill="#d9e4f2" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13">
     <text x="46" y="298">• Tree-sitter AST Graph across 21+ languages &amp; DevOps configs</text>
     <text x="46" y="322">• Bundled INT8 multilingual-e5-small ONNX semantic vectors</text>

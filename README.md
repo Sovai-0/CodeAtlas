@@ -4,12 +4,12 @@
 
 # CodeAtlas
 
-**100% Local AI Context OS & Polyglot AST Code Graph for Coding Agents**
+**AST Code Graph, Smart Context Packer & Project Memory MCP Server for Coding Agents (Runs Locally)**
 
 [![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=166b83)](https://github.com/Sovai-0/CodeAtlas/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/Sovai-0/CodeAtlas/build.yml?label=build)](https://github.com/Sovai-0/CodeAtlas/actions)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-237557)](#30-second-quickstart)
-[![Privacy](https://img.shields.io/badge/100%25%20Local-Offline%20ONNX-2d3544)](SECURITY.md)
+[![Runtime](https://img.shields.io/badge/runtime-Local%20%C2%B7%20Offline%20ONNX-2d3544)](SECURITY.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Commons%20Clause-4c566a)](LICENSE)
 [![CodeAtlas MCP server](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas/badges/score.svg)](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas)
 
@@ -258,6 +258,6 @@ npm --prefix ui run desktop -- build
 ## Privacy, Security & License
 
 - **Glama MCP Directory & Online Inspector:** Browse CodeAtlas's 7-tool MCP schema and quality score on the [Glama MCP Server Directory](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas), or inspect MCP protocol payloads online with [Glama MCP Inspector](https://glama.ai/mcp/inspector).
-- **100% Offline & Redacted by Default:** No telemetry, no external network requests, automatic `.env` / key / token redaction before indexing, and strict symlink traversal protection. See [`SECURITY.md`](SECURITY.md) for details.
+- **Local & Redacted by Default:** No telemetry, no external network requests, automatic `.env` / key / token redaction before indexing, and strict symlink traversal protection. See [`SECURITY.md`](SECURITY.md) for details.
 - **License:** Licensed under the **Apache License, Version 2.0 with Commons Clause License Condition v1.0** ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
   You and your company are completely free to use, modify, fork, and redistribute CodeAtlas internally or publicly with attribution — you simply may not rebrand and sell CodeAtlas itself as a commercial product or paid hosted service.

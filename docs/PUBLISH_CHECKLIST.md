@@ -4,7 +4,7 @@ Once the repository visibility is switched to **Public**, use the ready-to-paste
 
 ## 1. `punkpeye/awesome-mcp-servers` (PR under *Coding Agents / Developer Tools*)
 ```markdown
-- [CodeAtlas](https://github.com/Sovai-0/CodeAtlas) 🦀 🏠 🍎 🪟 🐧 - 100% local polyglot Tree-sitter AST code graph, real `o200k_base` BPE context packer (`[read]`, `[chain]`, `[proof]`), persistent project memory, and bundled offline multilingual ONNX semantic search (`multilingual-e5-small` INT8) with 1-click setup for OpenCode, Claude Code, Codex, Antigravity, Cursor, and Windsurf.
+- [Sovai-0/CodeAtlas](https://github.com/Sovai-0/CodeAtlas) 🦀 🏠 🍎 🪟 🐧 - Polyglot Tree-sitter AST code graph, real `o200k_base` BPE context packer (`[read]`, `[chain]`, `[proof]`), persistent project memory, and bundled multilingual ONNX semantic search (`multilingual-e5-small` INT8) for OpenCode, Claude Code, Codex, Antigravity, Cursor, and Windsurf (runs locally).
 ```
 
 ## 2. Official MCP Registry (`modelcontextprotocol/registry`)

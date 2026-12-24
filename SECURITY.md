@@ -2,7 +2,7 @@
 
 ## Local-First Privacy Architecture
 
-CodeAtlas is designed from the ground up to operate **100% locally and offline**:
+CodeAtlas is designed from the ground up to operate **locally and offline**:
 
 - **Zero Cloud Calls or Telemetry:** Source files, AST symbols, SQLite databases (`.codeatlas/index.db`), and semantic vector embeddings never leave your machine. Semantic search runs locally via a bundled quantized INT8 ONNX model (`multilingual-e5-small`).
 - **Pre-Index Secret Redaction (`crates/core/src/privacy.rs`):** `.env*`, private keys (`.pem`, `.key`, `.p12`, `.pfx`), credentials files, and high-entropy API token literals are automatically skipped or redacted before entering the SQLite FTS5 index, `[proof]` excerpts, or ONNX embeddings.

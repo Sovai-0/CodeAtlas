@@ -4,13 +4,14 @@
 
 # CodeAtlas
 
-**100% локальная операционная система контекста и полиглот-граф AST для ИИ-агентов**
+**AST-граф кода, умный упаковщик контекста и память проекта — MCP-сервер для ИИ-агентов (работает локально)**
 
 [![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=166b83)](https://github.com/Sovai-0/CodeAtlas/releases)
 [![Build](https://img.shields.io/github/actions/workflow/status/Sovai-0/CodeAtlas/build.yml?label=build)](https://github.com/Sovai-0/CodeAtlas/actions)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-237557)](#быстрый-старт-за-30-секунд)
-[![Privacy](https://img.shields.io/badge/100%25%20Local-Offline%20ONNX-2d3544)](SECURITY.md)
+[![Runtime](https://img.shields.io/badge/runtime-Local%20%C2%B7%20Offline%20ONNX-2d3544)](SECURITY.md)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Commons%20Clause-4c566a)](LICENSE)
+[![CodeAtlas MCP server](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas/badges/score.svg)](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas)
 
 [**English (README.md)**](README.md) · **Русский**
 
@@ -256,6 +257,6 @@ npm --prefix ui run desktop -- build
 
 ## Приватность, безопасность и лицензия
 
-- **100% оффлайн и редактирование секретов по умолчанию:** никакой телеметрии и сетевых запросов, автоматическая фильтрация `.env`, приватных ключей и токенов до попадания в индекс, защита от обхода симлинков. Подробнее — в [`SECURITY.md`](SECURITY.md).
+- **Локальная работа и редактирование секретов по умолчанию:** никакой телеметрии и сетевых запросов, автоматическая фильтрация `.env`, приватных ключей и токенов до попадания в индекс, защита от обхода симлинков. Подробнее — в [`SECURITY.md`](SECURITY.md).
 - **Лицензия:** распространяется по лицензии **Apache License, Version 2.0 с условием Commons Clause License Condition v1.0** ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
   Вы и ваша компания можете свободно и бесплатно использовать, дорабатывать, форкать и распространять CodeAtlas для личных и корпоративных задач с сохранением указания авторства (`Sovai-0`), но без права перепродавать сам CodeAtlas как коммерческий продукт или платный облачный сервис.
