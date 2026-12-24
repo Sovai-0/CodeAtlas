@@ -412,7 +412,7 @@ export default function App() {
         )}
       </main>
       {showConnectModal && (
-        <ConnectAgentsModal onClose={() => setShowConnectModal(false)} pending={pendingSetup} />
+        <ConnectAgentsModal key={root} root={root} onClose={() => setShowConnectModal(false)} pending={pendingSetup} />
       )}
     </div>
   );

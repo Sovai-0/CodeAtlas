@@ -33,7 +33,19 @@ const pathTask: Task = {
   },
 };
 
-export function ConnectAgentsModal({ onClose, pending }: {
+const configLabels = {
+  missing: "Missing", recognized: "Recognized", disabled: "Disabled",
+  conflict: "Conflict", error: "Read or parse error",
+};
+
+function serverMessage(result: T.ServerCheck) {
+  if (result.state === "timeout") return `Timeout after ${result.ms} ms · ${result.binary}`;
+  const hint = result.count === 0 ? " · Open an indexed project or build the index." : "";
+  return `Responding · v${result.version} · ${result.count} tools · ${result.ms} ms · ${result.binary}${hint}`;
+}
+
+export function ConnectAgentsModal({ onClose, pending, root }: {
+  root: string | null;
   onClose: () => void;
   pending: React.MutableRefObject<Promise<unknown> | null>;
 }) {
@@ -43,6 +55,8 @@ export function ConnectAgentsModal({ onClose, pending }: {
   const [readError, setReadError] = useState("");
   const [reload, setReload] = useState(0);
   const [writing, setWriting] = useState(!!pending.current);
+  const [checking, setChecking] = useState("");
+  const [checks, setChecks] = useState<Record<string, string>>({});
   const [success, setSuccess] = useState<string[]>([]);
   const [failures, setFailures] = useState<Failure[]>([]);
   const [copy, setCopy] = useState<{ message: string; failed: boolean }>();
@@ -85,13 +99,54 @@ export function ConnectAgentsModal({ onClose, pending }: {
   }, [reload, pending]);
 
   function refresh() {
+    setChecks({});
     setReadError("");
     setReading(true);
     setReload(n => n + 1);
   }
 
+  async function checkServer(client: T.AgentClientStatus) {
+    if (!client.config || !root || checking) return;
+    setChecking(client.id);
+    try {
+      const result = await api.checkServer(client.id, client.config.revision);
+      setChecks(old => ({ ...old, [client.id]: serverMessage(result) }));
+    } catch (error) {
+      setChecks(old => ({ ...old, [client.id]: "Error · " + errMsg(error) }));
+    } finally {
+      setChecking("");
+    }
+  }
+
+  // Only recheck files with visible results. Avoid polling guides or the system PATH settings.
+  useEffect(() => {
+    if (!info || writing || reading || checking || readError || !Object.keys(checks).length) return;
+    let active = true;
+    let timer: number;
+    async function revalidate() {
+      try {
+        for (const id of Object.keys(checks)) {
+          const previous = info?.clients.find(c => c.id === id)?.config;
+          const current = await api.clientConfig(id);
+          if (!active) return;
+          if (previous?.revision !== current.revision || previous.state !== current.state ||
+              previous.resolved !== current.resolved) {
+            refresh();
+            return;
+          }
+        }
+        timer = window.setTimeout(revalidate, 3000);
+      } catch {
+        if (active) refresh();
+      }
+    }
+    timer = window.setTimeout(revalidate, 3000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [info, writing, reading, checking, readError, checks]);
+
   async function write(tasks: Task[], completed: string[] = []) {
     if (pending.current || !tasks.length) return;
+    setChecks({});
     setWriting(true);
     setCopy(undefined);
     setFailures([]);
@@ -133,8 +188,8 @@ export function ConnectAgentsModal({ onClose, pending }: {
     }
   }
 
-  const busy = reading || writing || !!readError;
-  const detectedClients = info?.clients.filter(c => c.detected) ?? [];
+  const busy = reading || writing || !!readError || !!checking;
+  const detectedClients = info?.clients.filter(c => c.detected && c.config?.state === "missing") ?? [];
   const detectedGuides = info?.global_guides.filter(g => g.detected) ?? [];
 
   return (
@@ -195,31 +250,41 @@ export function ConnectAgentsModal({ onClose, pending }: {
 
           <div className="sec-head">
             <h4>MCP Coding Agents</h4>
+            <button className="mini-btn" disabled={busy} onClick={refresh}>Reload settings</button>
             <button className="primary mini-btn" disabled={busy || !detectedClients.length}
               onClick={() => void write(detectedClients.map(clientTask))}>
               Connect all detected
             </button>
           </div>
+          <p className="muted mcp-details">
+            {root ? <>Check the bundled server in <code>{root}</code>. </> : "Open a project to check the server. "}
+            This check does not confirm agent activity. Restart the client, start a new session
+            and ask “Use atlas_context to find the entry point in this project.”
+          </p>
           <div className="agent-list">
             {info.clients.map((c) => (
-              <div className="agent-row" key={c.id}>
+              <div className="agent-row mcp-row" key={c.id}>
                 <div className="agent-meta">
                   <div className="recent-title">
                     <i className={`mini-dot ${c.configured ? "ok" : c.detected ? "busy" : "off"}`} />
                     <b>{c.label}</b>
                     <span className="tag">{c.format.toUpperCase()}</span>
-                    <span className="muted">
-                      {c.configured ? "Configured" : c.detected ? "Detected" : "Not detected"}
-                    </span>
+                    <span className="muted">{c.detected ? "Detected" : "Not detected"}</span>
                   </div>
-                  <span className="muted block-span">{c.config_path}</span>
+                  <span className="muted block-span" title={c.config_path}>{c.config_path}</span>
+                  <div className="mcp-details">
+                    <div>Configuration · {configLabels[c.config?.state ?? "error"]}</div>
+                    {c.config?.via_path && <div>Desktop PATH · {c.config.resolved ?? "Not found"}. Agent PATH may differ.</div>}
+                    <div role="status">Server · {checking === c.id ? "Checking…" : checks[c.id] ?? "Not checked"}</div>
+                    <div>Agent · No activity data</div>
+                  </div>
                 </div>
                 <div className="repo-card-btns">
                   <button disabled={busy} onClick={() => void copySnippet(c)}>Copy</button>
-                  <button className={c.configured ? "" : "primary"} disabled={busy}
-                    onClick={() => void write([clientTask(c)])}>
-                    {c.configured ? "Refresh" : "Connect"}
-                  </button>
+                  {c.config?.state === "missing" && <button className="primary" disabled={busy}
+                    onClick={() => void write([clientTask(c)])}>Connect</button>}
+                  {c.configured && <button className="primary" disabled={busy || !root}
+                    onClick={() => void checkServer(c)}>Check server</button>}
                 </div>
               </div>
             ))}

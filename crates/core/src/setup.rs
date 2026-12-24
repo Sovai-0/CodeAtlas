@@ -10,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod inspection;
+pub use inspection::{ClientConfig, ConfigState};
+
 const APP_IDENTIFIER: &str = "local.codeatlas.desktop";
 const MAX_REGISTERED_PROJECTS: usize = 50;
 
@@ -102,6 +105,8 @@ pub struct AgentClientStatus {
     pub config_path: String,
     pub detected: bool,
     pub configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<ClientConfig>,
     pub updated: bool,
     pub format: String,
     pub snippet: String,
@@ -323,16 +328,25 @@ pub fn resolve_cli_binary() -> PathBuf {
             for candidate in [
                 dir.join(exe_name),
                 dir.join("resources").join(exe_name),
+                #[cfg(target_os = "macos")]
                 dir.join("..").join("Resources").join(exe_name),
+                #[cfg(target_os = "linux")]
                 dir.join("../lib/CodeAtlas").join(exe_name),
+                #[cfg(target_os = "linux")]
                 dir.join("../lib/codeatlas-desktop").join(exe_name),
+                #[cfg(target_os = "linux")]
                 PathBuf::from("/usr/lib/CodeAtlas").join(exe_name),
+                #[cfg(target_os = "linux")]
                 PathBuf::from("/usr/lib/codeatlas-desktop").join(exe_name),
             ] {
-                if candidate.is_file() {
-                    let resolved = crate::strip_windows_verbatim(
-                        candidate.canonicalize().unwrap_or(candidate),
-                    );
+                if candidate.is_file() && !candidate.is_symlink() {
+                    let Ok(resolved) = candidate.canonicalize() else {
+                        continue;
+                    };
+                    let resolved = crate::strip_windows_verbatim(resolved);
+                    if cfg!(windows) && candidate != resolved {
+                        continue;
+                    }
                     ensure_unix_executable(&resolved);
                     return resolved;
                 }
@@ -401,8 +415,8 @@ pub fn render_client_snippet(client: AgentClient, cli_binary: &Path) -> String {
     let slash = raw.replace('\\', "/");
     match client {
         AgentClient::Codex => format!(
-            "[mcp_servers.codeatlas]\ncommand = '{}'\nargs = ['serve']\n",
-            raw.replace('\'', "''"),
+            "[mcp_servers.codeatlas]\ncommand = {}\nargs = ['serve']\n",
+            toml::Value::String(raw),
         ),
         AgentClient::OpenCode => serde_json::to_string_pretty(&json!({
             "$schema": "https://opencode.ai/config.json",
@@ -498,94 +512,22 @@ fn read_for_inspection(path: &Path) -> Result<String> {
     }
 }
 
-fn is_client_configured(client: AgentClient, config_path: &Path, cli_binary: &Path) -> bool {
-    fs::read_to_string(config_path)
-        .is_ok_and(|content| matches_client_config(client, &content, cli_binary))
-}
-
-fn matches_client_config(client: AgentClient, content: &str, cli_binary: &Path) -> bool {
-    let raw = cli_binary.display().to_string();
-    let slash = raw.replace('\\', "/");
-    if client == AgentClient::Codex {
-        let Some((start, end)) = find_toml_section(content, "mcp_servers.codeatlas") else {
-            return false;
-        };
-        let block = &content[start..end];
-        return block.contains("serve") && (block.contains(&raw) || block.contains(&slash));
-    }
-    let Ok(parsed) = serde_json::from_str::<Value>(content) else {
-        return false;
-    };
-    let (container_key, expected) = desired_json_entry(client, &slash);
-    parsed
-        .get(container_key)
-        .and_then(|c| c.get("codeatlas"))
-        .is_some_and(|actual| actual == &expected)
-}
-
-fn find_toml_section(content: &str, section: &str) -> Option<(usize, usize)> {
-    let target_header = format!("[{section}]");
-    let mut offset = 0usize;
-    let mut section_start = None;
-    for line in content.split_inclusive('\n') {
-        let trimmed = line.trim();
-        let code_part = trimmed.split('#').next().unwrap_or("").trim();
-        if section_start.is_none() {
-            if code_part == target_header {
-                section_start = Some(offset);
-            }
-        } else if code_part.starts_with('[') && code_part.ends_with(']') {
-            return section_start.map(|s| (s, offset));
+fn append_codex_toml(config_path: &Path, cli_binary: &Path) -> Result<bool> {
+    let mut text = read_for_inspection(config_path)?;
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push_str(eol);
         }
-        offset += line.len();
+        text.push_str(eol);
     }
-    section_start.map(|s| (s, content.len()))
-}
-
-fn upsert_codex_toml(config_path: &Path, cli_binary: &Path) -> Result<bool> {
-    let existing = match fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.into()),
-    };
-    let eol = if existing.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let raw = cli_binary.display().to_string().replace('\'', "''");
-    let desired_section =
-        format!("[mcp_servers.codeatlas]{eol}command = '{raw}'{eol}args = ['serve']{eol}");
-
-    let updated_text =
-        if let Some((start, end)) = find_toml_section(&existing, "mcp_servers.codeatlas") {
-            let current = &existing[start..end];
-            if current.trim() == desired_section.trim() {
-                return Ok(false);
-            }
-            let mut out = String::with_capacity(existing.len() + desired_section.len());
-            out.push_str(&existing[..start]);
-            out.push_str(&desired_section);
-            if end < existing.len() && !existing[end..].starts_with(['\r', '\n']) {
-                out.push_str(eol);
-            }
-            out.push_str(&existing[end..]);
-            out
-        } else if existing.trim().is_empty() {
-            desired_section
-        } else {
-            let mut out = existing;
-            if !out.ends_with('\n') {
-                out.push_str(eol);
-            }
-            if !out.ends_with(&format!("{eol}{eol}")) {
-                out.push_str(eol);
-            }
-            out.push_str(&desired_section);
-            out
-        };
-
-    write_regular_file(config_path, updated_text.as_bytes())?;
+    let snippet = render_client_snippet(AgentClient::Codex, cli_binary);
+    text.push_str(&snippet.replace('\n', eol));
+    // Reject duplicate sections and incompatible inline tables before writing.
+    if ClientConfig::parse(AgentClient::Codex, &text, cli_binary).state != ConfigState::Recognized {
+        bail!("Cannot safely append the Codex entry. Review the TOML file.");
+    }
+    write_regular_file(config_path, text.as_bytes())?;
     Ok(true)
 }
 
@@ -630,8 +572,8 @@ fn upsert_json_client(client: AgentClient, config_path: &Path, cli_binary: &Path
             config_path.display()
         );
     };
-    if container_map.get("codeatlas") == Some(&entry_val) {
-        return Ok(false);
+    if container_map.contains_key("codeatlas") {
+        bail!("Client settings changed. Review the existing CodeAtlas entry.");
     }
     container_map.insert("codeatlas".into(), entry_val);
 
@@ -658,20 +600,30 @@ fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub fn inspect_client_config(id: &str, cli_binary: &Path) -> Result<ClientConfig> {
+    let home = user_home_dir().context("Could not determine user home directory")?;
+    let client = AgentClient::ALL
+        .into_iter()
+        .find(|client| client.id() == id)
+        .context("Unknown client")?;
+    let (path, _) = client_paths(&home, client);
+    Ok(ClientConfig::read(client, &path, cli_binary))
+}
+
 pub fn inspect_agent_clients(cli_binary: &Path) -> Result<Vec<AgentClientStatus>> {
     let home = user_home_dir().context("Could not determine user home directory")?;
     let mut list = Vec::with_capacity(AgentClient::ALL.len());
     for client in AgentClient::ALL {
         let (cfg_path, detect_dir) = client_paths(&home, client);
         let detected = cfg_path.is_file() || detect_dir.is_dir();
-        let content = read_for_inspection(&cfg_path)?;
-        let configured = matches_client_config(client, &content, cli_binary);
+        let config = ClientConfig::read(client, &cfg_path, cli_binary);
         list.push(AgentClientStatus {
             id: client.id().into(),
             label: client.label().into(),
             config_path: cfg_path.display().to_string(),
             detected,
-            configured,
+            configured: config.state == ConfigState::Recognized,
+            config: Some(config),
             updated: false,
             format: if client == AgentClient::Codex {
                 "toml".into()
@@ -708,25 +660,34 @@ pub fn configure_agent_clients(
     for client in target_clients {
         let (cfg_path, detect_dir) = client_paths(&home, client);
         let detected = cfg_path.is_file() || detect_dir.is_dir();
-        let already = is_client_configured(client, &cfg_path, cli_binary);
+        let mut config = ClientConfig::read(client, &cfg_path, cli_binary);
+        let already = config.state == ConfigState::Recognized;
+        if !already && config.state != ConfigState::Missing {
+            bail!(
+                "Review {} settings before connecting ({:?})",
+                client.label(),
+                config.state
+            );
+        }
         let updated = if dry_run {
             !already
+        } else if already {
+            false
         } else if client == AgentClient::Codex {
-            upsert_codex_toml(&cfg_path, cli_binary)?
+            append_codex_toml(&cfg_path, cli_binary)?
         } else {
             upsert_json_client(client, &cfg_path, cli_binary)?
         };
-        let configured = if dry_run {
-            already
-        } else {
-            is_client_configured(client, &cfg_path, cli_binary)
-        };
+        if updated && !dry_run {
+            config = ClientConfig::read(client, &cfg_path, cli_binary);
+        }
         results.push(AgentClientStatus {
             id: client.id().into(),
             label: client.label().into(),
             config_path: cfg_path.display().to_string(),
             detected,
-            configured,
+            configured: config.state == ConfigState::Recognized,
+            config: None,
             updated,
             format: if client == AgentClient::Codex {
                 "toml".into()

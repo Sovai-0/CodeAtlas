@@ -65,6 +65,8 @@ Both the Desktop installer and the portable archive bundle the `codeatlas` CLI/M
 ### 2. Index Your Repository
 - **Remove from list** stops Desktop monitoring for the displayed path. The index, project memory and settings stay on disk. Add the same folder again to resume.
 - **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db` and keeps watching file changes in real time from the system tray.
+- To test the server, open a project and choose **Connect MCP → Check server**. Desktop runs its bundled CLI in that folder, checks the MCP handshake and lists tools. A recognized configuration alone does not verify the server. Codex may see zero tools without an index. Build the index or choose an indexed project.
+- Desktop shows where its own PATH resolves `codeatlas`. Your client may use a different PATH. Existing entries are preserved. Resolve conflicts manually, then choose **Reload settings**. Restart the client, open a fresh session and ask “Use atlas_context to locate the entry point.” Desktop checks do not establish agent activity.
 - **Or via Terminal CLI:**
   ```sh
   codeatlas --project /path/to/your-repo index

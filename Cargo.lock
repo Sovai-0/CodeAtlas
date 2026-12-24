@@ -298,6 +298,7 @@ dependencies = [
  "tempfile",
  "tiktoken-rs",
  "tokenizers",
+ "toml",
 ]
 
 [[package]]

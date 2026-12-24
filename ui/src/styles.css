@@ -164,3 +164,7 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .agent-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .agent-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
 .agent-meta { min-width: 0; flex: 1; }
+.mcp-row { flex-wrap: wrap; }
+.mcp-row .agent-meta { flex-basis: min(100%, 300px); }
+.mcp-details { font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.mcp-row .mcp-details { margin-top: 5px; }

@@ -17,10 +17,20 @@ export interface AgentClientStatus {
   config_path: string;
   detected: boolean;
   configured: boolean;
+  config?: {
+    state: "recognized" | "missing" | "disabled" | "conflict" | "error";
+    via_path: boolean;
+    resolved: string | null;
+    revision: string;
+  };
   updated: boolean;
   format: string;
   snippet: string;
 }
+export type ServerCheck = { binary: string; ms: number } & (
+  | { state: "responding"; version: string; count: number }
+  | { state: "timeout" }
+);
 export interface CliPathStatus {
   binary: string;
   install_entry: string;

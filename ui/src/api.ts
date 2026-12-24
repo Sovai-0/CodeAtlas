@@ -10,6 +10,10 @@ export const api = {
   removeProject: (root: string) => invoke<T.RemoveResult>("remove_project", { root }),
   mcpConfig: () => invoke<T.McpSnippet>("mcp_config_snippet"),
   setupStatus: () => invoke<T.SetupOverview>("agent_setup_status"),
+  clientConfig: (client: string) =>
+    invoke<NonNullable<T.AgentClientStatus["config"]>>("agent_setup_status", { client }),
+  checkServer: (client: string, revision: string) =>
+    invoke<T.ServerCheck>("check_mcp_server", { client, revision }),
   connectClients: (client: string) => invoke<T.AgentClientStatus[]>("connect_agent_clients", { client }),
   installGlobalGuide: (target: string) => invoke<T.GuideResult[]>("install_global_guide", { target }),
   addCliToPath: () => invoke<T.CliPathStatus>("add_cli_to_path"),

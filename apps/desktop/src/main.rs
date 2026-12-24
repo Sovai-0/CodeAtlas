@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mcp_check;
+
 use atlas_core::setup::{update_registered_projects, RegisteredProject as ProjectEntry};
 use atlas_core::{Config, GraphOptions, IndexJob, Progress};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -873,8 +875,27 @@ async fn setup_task<T: Serialize>(
 }
 
 #[tauri::command]
-async fn agent_setup_status() -> AppResult<Value> {
+async fn agent_setup_status(client: Option<String>) -> AppResult<Value> {
+    if let Some(id) = client {
+        return setup_task(move || {
+            let binary = atlas_core::setup::resolve_cli_binary();
+            atlas_core::setup::inspect_client_config(&id, &binary)
+        })
+        .await;
+    }
     setup_task(atlas_core::setup::setup_overview).await
+}
+
+#[tauri::command]
+async fn check_mcp_server(
+    workspace: State<'_, Workspace>,
+    client: String,
+    revision: String,
+) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        mcp_check::check(root, &client, &revision)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1147,6 +1168,7 @@ fn main() {
             set_auto_update,
             mcp_config_snippet,
             agent_setup_status,
+            check_mcp_server,
             connect_agent_clients,
             install_global_guide,
             add_cli_to_path,

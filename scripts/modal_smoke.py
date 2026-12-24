@@ -12,9 +12,10 @@ from playwright.sync_api import expect, sync_playwright
 BRIDGE = """
 const client = id => ({
   id, label: id, detected: id !== "absent", configured: false,
+  config: {state: "missing", revision: "start"},
   format: "json", snippet: "{}", config_path: id + ".json"
 });
-const info = {
+const info = window.mockInfo = {
   path: {install_entry: "current", in_path: false},
   clients: ["first", "second", "absent"].map(client),
   global_guides: ["first", "second"].map(client)
@@ -23,14 +24,24 @@ window.reads = [];
 window.writes = [];
 window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
-    if (cmd === "recent_projects") return [];
+    if (cmd === "recent_projects") return [{name: "Sample", root: "sample"}];
+    if (cmd === "open_project") return args.root;
+    if (cmd === "project_status") return {phase: "idle"};
+    if (cmd === "check_mcp_server") {
+      if (args.client !== "first" || args.revision !== "start") throw "Wrong settings";
+      if (window.outcome === "failure") throw "CLI missing";
+      if (window.outcome === "wait") return new Promise(resolve => {
+        window.finishCheck = () => resolve({state:"responding",version:"obsolete",count:7});
+      });
+      return {state:window.outcome, version:"0.5.0", count:7, binary:"codeatlas", ms:42};
+    }
     if (cmd === "agent_setup_status") {
       const action = reads.shift();
       if (action === "deny") throw "Access denied";
       if (action === "wait") return new Promise(resolve => {
         window.finishRead = () => resolve({...info, path: {install_entry: "obsolete"}});
       });
-      return info;
+      return structuredClone(args?.client ? info.clients.find(c => c.id === args.client).config : info);
     }
     if (cmd === "add_cli_to_path") {
       writes.push("path");
@@ -123,6 +134,35 @@ def check(page):
     assert dialog.evaluate("e => e.scrollWidth <= e.clientWidth")
     page.keyboard.press("Escape")
     expect(opener).to_be_focused()
+
+    page.evaluate("""Object.assign(mockInfo.clients[0], {
+        configured:true, config:{state:"recognized",revision:"start",via_path:true,resolved:"codeatlas"}
+    })""")
+    opener.click()
+    expect(button("Check server")).to_be_disabled()
+    page.keyboard.press("Escape")
+    page.locator(".recent").click()
+    connect = page.get_by_role("button", name="Connect MCP", exact=True)
+    connect.click()
+    row = dialog.locator(".mcp-row").first
+    for outcome, result in [("timeout", "Timeout"), ("failure", "CLI missing"), ("responding", "7 tools")]:
+        page.evaluate("value => window.outcome = value", outcome)
+        button("Check server").click()
+        expect(row).to_contain_text(result)
+        expect(row).to_contain_text("Agent · No activity data")
+    page.evaluate("mockInfo.clients[0].config.revision = 'external'")
+    expect(row).to_contain_text("Not checked", timeout=7000)
+    page.evaluate("mockInfo.clients[0].config.revision = 'start'")
+    button("Reload settings").click()
+    expect(row).to_contain_text("Not checked")
+    page.evaluate("window.outcome = 'wait'")
+    button("Check server").click()
+    expect(row).to_contain_text("Checking…")
+    page.keyboard.press("Escape")
+    connect.click()
+    page.evaluate("finishCheck()")
+    expect(row).to_contain_text("Not checked")
+    expect(row).not_to_contain_text("obsolete")
 
 
 def main():
