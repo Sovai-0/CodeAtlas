@@ -33,7 +33,7 @@ Modern coding agents re-send the entire conversation history (30,000–150,000+ 
 - **AST-Aligned `[read]` Windows:** Exact `file:start-end` line ranges snapped to Tree-sitter function boundaries.
 - **End-to-End `[chain]` & 1-Line `[proof]` Evidence:** Traces HTTP routes / UI wrappers -> business logic -> DB mutations -> existing integration tests, citing key guards and assertions inline.
 - **5-Signal Hybrid + Offline Multilingual Semantic Search:** Combines exact identifier matching, SQLite FTS5 BM25, a **bundled quantized INT8 `multilingual-e5-small` ONNX model** (understand prompts in English, Russian, German, Chinese, Spanish, etc. against English code), 1-hop graph neighbors, and memory anchors via Reciprocal Rank Fusion (RRF).
-- **Persistent Project Memory & Multi-Agent Handoff (`.codeatlas/memory/`):** Stores Git-friendly `decisions.jsonl`, `solved_bugs.jsonl`, and `conventions.json` with automatic symbol-signature staleness verification (`!verify:signature_changed`), plus AST session deltas (`atlas_delta`).
+- **Persistent Project Memory & Multi-Agent Handoff (`.codeatlas/memory/`):** Stores `decisions.jsonl`, `solved_bugs.jsonl`, and `conventions.json` with automatic symbol-signature staleness verification (`!verify:signature_changed`), plus AST session deltas (`atlas_delta`).
 - **Set-and-Forget Global MCP Server:** One global `codeatlas serve` config works across all your repositories via `<cwd>` walking, umbrella multi-repo discovery, `MCP roots/list`, and the shared project registry — while exposing **`0` tools** in unindexed folders and never creating `.codeatlas/` unprompted.
 
 ### Measured Impact
@@ -64,11 +64,20 @@ Both the Desktop installer and the portable archive bundle the `codeatlas` CLI/M
 
 ### 2. Index Your Repository
 - **Remove from list** stops Desktop monitoring for the displayed path. The index, project memory and settings stay on disk. Add the same folder again to resume.
-- **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db`, automatically adds `.codeatlas/` to `.gitignore` and `.git/info/exclude`, and keeps watching file changes in real time from the system tray.
+- **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db` and keeps watching file changes in real time from the system tray.
 - **Or via Terminal CLI:**
   ```sh
   codeatlas --project /path/to/your-repo index
   ```
+
+### Project memory and Git
+
+New Git projects keep `.codeatlas/` local by default. At first initialization CodeAtlas asks Git for `info/exclude` and adds a rule scoped to the selected folder. Linked worktrees share this file. The rule applies to the same relative path in those worktrees. Existing projects keep their rules. Already tracked files stay tracked.
+
+- Run `codeatlas memory status` in the project or expand **Project memory** in Desktop. Check the tracked and available counts before committing. The decisions probe checks `decisions.jsonl`. Individual files may have different rules.
+- **Open memory folder** shows `.codeatlas/memory/`. Rebuilding the index cannot restore memory. Pause indexing, stop all writers including agents, then copy the whole memory folder to a safe location outside the repository.
+- Without Git, or if the local rule fails, new folders get an internal ignore rule. If warned, check `git status --porcelain` and `git ls-files -- .codeatlas/memory` before staging anything.
+- For builders that only read the project-root `.gitignore`, use **Preview .gitignore** and **Apply rule**, or run `codeatlas git-ignore`, review the path and diff, then run `codeatlas git-ignore --apply <token>` with the returned token. This appends `/.codeatlas/` to the project file. Review its effect on shared memory before committing it.
 
 ### 3. Connect Your Coding Agents in 1 Click
 - **Desktop App:** Click **Connect Agents** to automatically register `codeatlas serve`, add `codeatlas` to your `PATH`, and optionally add global workflow instructions.

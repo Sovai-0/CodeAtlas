@@ -216,6 +216,14 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
     let root = project_root(root)?;
     validate_index_dir(&root)?;
     let kind = normalize_kind(&input.kind)?;
+    // A CLI memory record can precede the first index.
+    let git_warning = crate::git::initialize(&root)?;
+    let with_warning = |mut value: Value| {
+        if let Some(warning) = git_warning {
+            value["warning"] = Value::String(warning);
+        }
+        value
+    };
     if kind == "convention" {
         let rule = if input.summary.trim().is_empty() {
             input.title.trim()
@@ -223,7 +231,9 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
             input.summary.trim()
         };
         let conv = add_convention(&root, rule)?;
-        return Ok(json!({"kind": "convention", "rules_count": conv.rules.len(), "added": rule}));
+        return Ok(with_warning(json!({
+            "kind": "convention", "rules_count": conv.rules.len(), "added": rule
+        })));
     }
 
     let db_opt = database(&root).ok();
@@ -273,7 +283,7 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
         let _ = sync_memory_index(&mut rw_db, &root);
     }
 
-    Ok(serde_json::to_value(entry)?)
+    Ok(with_warning(serde_json::to_value(entry)?))
 }
 
 pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry> {

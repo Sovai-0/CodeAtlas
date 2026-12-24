@@ -902,6 +902,38 @@ where
 }
 
 #[tauri::command]
+async fn memory_status(workspace: State<'_, Workspace>) -> AppResult<Value> {
+    with_project(workspace, |root| Ok(atlas_core::git::memory_status(root))).await
+}
+
+#[tauri::command]
+async fn project_ignore(
+    workspace: State<'_, Workspace>,
+    apply: Option<String>,
+) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        atlas_core::git::root_ignore(root, apply.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_memory_folder(workspace: State<'_, Workspace>) -> AppResult<()> {
+    let path = atlas_core::git::memory_folder(&workspace.session()?.root).map_err(error)?;
+    #[cfg(windows)]
+    let opener = "explorer.exe";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener)
+        .arg(path)
+        .spawn()
+        .map_err(error)?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn project_overview(workspace: State<'_, Workspace>) -> AppResult<Value> {
     with_project(workspace, atlas_core::overview).await
 }
@@ -1106,6 +1138,9 @@ fn main() {
             install_global_guide,
             add_cli_to_path,
             project_overview,
+            memory_status,
+            project_ignore,
+            open_memory_folder,
             project_graph,
             project_search,
             project_source,

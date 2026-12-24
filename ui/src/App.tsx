@@ -290,6 +290,7 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
+            {overview && <ProjectMemory key={root} onError={fail} />}
             <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
@@ -442,6 +443,60 @@ function Stats({ o }: { o: T.Overview }) {
         <ul>{o.possibly_unreferenced_symbols.map((name) => <li key={name}>{name.replace(/^symbol:/, "")}</li>)}</ul>
       </details>}
     </div>
+  );
+}
+
+function ProjectMemory({ onError }: { onError: (e: unknown) => void }) {
+  const [status, setStatus] = useState<T.MemoryStatus>();
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.projectIgnore>>>();
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api.memoryStatus().then(s => { if (active) setStatus(s); })
+      .catch(e => { if (active) onError(e); });
+    return () => { active = false; };
+  }, [refresh, onError]);
+
+  const changeIgnore = async (token?: string) => {
+    setBusy(true);
+    try {
+      const next = await api.projectIgnore(token);
+      setPreview(token ? undefined : next);
+      if (token) setRefresh(v => v + 1);
+    } catch (e) { setPreview(undefined); onError(e); }
+    finally { setBusy(false); }
+  };
+
+  const labels = {
+    outside_git: "Outside Git", tracked: "Tracked by Git", ignored: "Ignored by Git",
+    available: "Available to add", unavailable: "Git unavailable",
+  };
+  return (
+    <details className="memory-info">
+      <summary>Project memory · {status ? labels[status.status] : "Checking Git…"}</summary>
+      {status && <>
+        <code>{status.path}</code>
+        <p>New projects use local memory by default. Rebuilding the index cannot restore it.</p>
+        {status.decisions_ignored !== null && <p>
+          Tracked files: {status.tracked} · Available to add: {status.available}.
+          {status.decisions_ignored === false && " Decisions may be added to Git."}
+          {status.tracked > 0 && " Ignore rules do not untrack existing files."}
+        </p>}
+        {status.warning && <p role="alert">{status.warning}</p>}
+        <button onClick={() => api.openMemoryFolder().catch(onError)}>Open memory folder</button>
+        <button onClick={() => setRefresh(v => v + 1)}>Check Git again</button>
+      </>}
+      <p>To back up, stop writers, then copy the entire memory folder outside the project.</p>
+      <p>Some build tools only read the project .gitignore. Adding a rule changes this file for everyone who receives it.</p>
+      {!preview ? <button disabled={busy} onClick={() => void changeIgnore()}>Preview .gitignore</button> :
+        <div className="guide-confirm">
+          <code>{preview.path}</code>
+          <code>{preview.diff || "Rule already present"}</code>
+          {preview.diff && <button disabled={busy} onClick={() => void changeIgnore(preview.token)}>Apply rule</button>}
+          <button disabled={busy} onClick={() => setPreview(undefined)}>Cancel</button>
+        </div>}
+    </details>
   );
 }
 

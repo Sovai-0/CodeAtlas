@@ -35,6 +35,12 @@ enum Command {
         rebuild: bool,
     },
     Update,
+    /// Preview the optional project .gitignore rule for build tools.
+    GitIgnore {
+        /// Apply the preview using its token.
+        #[arg(long)]
+        apply: Option<String>,
+    },
     Export,
     Overview,
     Search {
@@ -309,6 +315,9 @@ async fn main() -> Result<()> {
             serde_json::to_value(change)?
         }
         Command::Update => serde_json::to_value(refresh(&root, false, true)?)?,
+        Command::GitIgnore { apply } => {
+            serde_json::to_value(atlas_core::git::root_ignore(&root, apply.as_deref())?)?
+        }
         Command::Export => atlas_core::export_jsonl(&root)?,
         Command::Overview => serde_json::to_value(atlas_core::overview(&root)?)?,
         Command::Search { query, mode, limit } => {
@@ -405,6 +414,7 @@ async fn main() -> Result<()> {
             summary,
             anchor,
         } => match action.as_str() {
+            "status" => serde_json::to_value(atlas_core::git::memory_status(&root))?,
             "record" | "add" => memory::record(
                 &root,
                 memory::RecordMemoryInput {

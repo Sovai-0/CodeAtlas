@@ -131,6 +131,10 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .metric-grid small { color: var(--muted); }
 .metric-grid strong { font-size: 20px; }
 .guide-confirm { background: var(--surface2); padding: 8px; border-radius: 8px; }
+.memory-info { font-size: 12px; margin-top: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.memory-info summary { font-weight: 600; cursor: pointer; }
+.memory-info code { display: block; margin: 6px 0; white-space: pre-wrap; }
+.memory-info button { margin: 4px 4px 0 0; }
 .finding { margin-top: 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .side { width: 210px; }

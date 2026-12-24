@@ -3,6 +3,7 @@ pub mod delta;
 mod exports;
 pub mod flow;
 pub mod format;
+pub mod git;
 pub mod handoff;
 mod index;
 pub mod memory;

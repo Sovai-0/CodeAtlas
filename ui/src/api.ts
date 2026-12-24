@@ -20,6 +20,10 @@ export const api = {
   cancelIndex: (root?: string) => invoke<void>("cancel_index", { root }),
   setAutoUpdate: (enabled: boolean, root?: string) => invoke<void>("set_auto_update", { enabled, root }),
   overview: () => invoke<T.Overview>("project_overview"),
+  memoryStatus: () => invoke<T.MemoryStatus>("memory_status"),
+  openMemoryFolder: () => invoke<void>("open_memory_folder"),
+  projectIgnore: (apply?: string) =>
+    invoke<{ path: string; diff: string; token: string }>("project_ignore", { apply }),
   graph: (req: T.GraphRequest) => invoke<T.GraphData>("project_graph", { ...req }),
   search: (query: string, limit = 30) => invoke<T.SearchHit[]>("project_search", { query, limit }),
   source: (path: string, startLine?: number, endLine?: number) =>

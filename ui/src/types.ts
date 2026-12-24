@@ -41,6 +41,15 @@ export interface SetupOverview {
   clients: AgentClientStatus[];
   global_guides: GlobalGuideStatus[];
 }
+export interface MemoryStatus {
+  path: string;
+  status: "outside_git" | "tracked" | "ignored" | "available" | "unavailable";
+  tracked: number;
+  available: number;
+  decisions_ignored: boolean | null;
+  warning: string | null;
+}
+
 export interface ProjectStatus { phase: Phase; current: number; total: number; message: string; auto_update: boolean }
 export interface Overview {
   root: string; name: string; revision: number; indexed_at: number;

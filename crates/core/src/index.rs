@@ -303,6 +303,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let root = project_root(root)?;
     validate_index_dir(&root)?;
     let dir = index_dir(&root);
+    let git_warning = crate::git::initialize(&root)?;
     fs::create_dir_all(&dir)?;
     let lock_path = dir.join("writer.lock");
     reject_link(&lock_path)?;
@@ -368,7 +369,10 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let now_sec = now();
 
     job.report("scanning", 0, 0, "Checking project files");
-    let (discovered, warnings) = discover(&root, &config, &job)?;
+    let (discovered, mut warnings) = discover(&root, &config, &job)?;
+    if let Some(warning) = &git_warning {
+        warnings.insert(0, warning.clone());
+    }
     let total = discovered.len();
     let mut change = Change {
         warnings,
@@ -549,8 +553,6 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
         txn.commit()?;
         if !exports::is_published(&root, previous.revision) {
             exports::publish(&root, &db, &previous)?;
-        } else {
-            let _ = exports::ensure_root_gitignore(&root);
         }
         let unchanged = Change {
             added: 0,
@@ -640,7 +642,12 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
 
     let _ = memory::sync_memory_index(&mut db, &root);
     exports::publish(&root, &db, &change)?;
-    job.report("ready", total, total, "Index updated");
+    job.report(
+        "ready",
+        total,
+        total,
+        git_warning.as_deref().unwrap_or("Index updated"),
+    );
     Ok(change)
 }
 

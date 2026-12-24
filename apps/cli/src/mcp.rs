@@ -900,7 +900,11 @@ impl Atlas {
                     text_ok(serde_json::to_string(&recorded).map_err(err_data)?)
                 } else {
                     let id = recorded["id"].as_str().unwrap_or("convention");
-                    text_ok(format!("@atlas memory recorded id={id}\n"))
+                    let mut summary = format!("@atlas memory recorded id={id}\n");
+                    if let Some(warning) = recorded["warning"].as_str() {
+                        summary.push_str(warning);
+                    }
+                    text_ok(summary)
                 }
             }
             "archive" | "resolve" => {
@@ -1058,7 +1062,7 @@ impl Atlas {
                 if json_out {
                     text_ok(serde_json::to_string(&change).map_err(err_data)?)
                 } else {
-                    text_ok(format!(
+                    let mut summary = format!(
                         "@atlas refreshed rev={} parsed={} (+{} ~{} -{}) symbols={} edges={} embedded={} in {}ms\n",
                         change.revision,
                         change.parsed,
@@ -1069,7 +1073,11 @@ impl Atlas {
                         change.edges,
                         change.embedded_symbols,
                         change.duration_ms
-                    ))
+                    );
+                    if change.warnings.iter().any(|w| w.starts_with("Git exclusion failed:")) {
+                        summary.push_str("Warning: local data may be staged. Check git status and add /.codeatlas/ to the project .gitignore. See JSON for the cause.\n");
+                    }
+                    text_ok(summary)
                 }
             }
             _ = context.ct.cancelled() => {

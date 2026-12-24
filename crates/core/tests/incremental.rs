@@ -1066,12 +1066,9 @@ fn v040_proofs_ast_aligned_reads_hubs_edit_impact_and_shortest_path() {
 }
 
 #[test]
-fn root_gitignore_auto_add_and_long_keyword_query_identifier_boost() {
+fn long_keyword_query_identifier_boost() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::create_dir_all(root.join(".git/info")).unwrap();
-    fs::write(root.join(".git/info/exclude"), "# git exclude\n").unwrap();
-    fs::write(root.join(".gitignore"), "node_modules/\r\n.next/").unwrap();
 
     // Distractor files full of generic "customer reviews outbound" terms
     for idx in 1..=6 {
@@ -1095,16 +1092,6 @@ fn root_gitignore_auto_add_and_long_keyword_query_identifier_boost() {
     .unwrap();
 
     refresh(root).unwrap();
-    // Re-run refresh to verify `.codeatlas/` is never duplicated
-    refresh(root).unwrap();
-
-    let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
-    assert_eq!(
-        gitignore, "node_modules/\r\n.next/\r\n.codeatlas/\r\n",
-        "Expected CRLF-preserving single `.codeatlas/` entry, got: {gitignore:?}"
-    );
-    let exclude = fs::read_to_string(root.join(".git/info/exclude")).unwrap();
-    assert!(exclude.contains("/.codeatlas/"), "{exclude}");
 
     // Exact 14-word keyword-soup query from real Codex session where `acceptanceId` sits at word #13
     let soup_query = "customer reviews stage 06 review_request scenarios enqueue outbound Telegram WhatsApp inbound callback acceptanceId tests";
