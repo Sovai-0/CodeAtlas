@@ -490,20 +490,30 @@ fn desired_json_entry(client: AgentClient, cli_slash: &str) -> (&'static str, Va
     }
 }
 
+fn read_for_inspection(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => bail!("Cannot read {}: {err}", path.display()),
+    }
+}
+
 fn is_client_configured(client: AgentClient, config_path: &Path, cli_binary: &Path) -> bool {
-    let Ok(content) = fs::read_to_string(config_path) else {
-        return false;
-    };
+    fs::read_to_string(config_path)
+        .is_ok_and(|content| matches_client_config(client, &content, cli_binary))
+}
+
+fn matches_client_config(client: AgentClient, content: &str, cli_binary: &Path) -> bool {
     let raw = cli_binary.display().to_string();
     let slash = raw.replace('\\', "/");
     if client == AgentClient::Codex {
-        let Some((start, end)) = find_toml_section(&content, "mcp_servers.codeatlas") else {
+        let Some((start, end)) = find_toml_section(content, "mcp_servers.codeatlas") else {
             return false;
         };
         let block = &content[start..end];
         return block.contains("serve") && (block.contains(&raw) || block.contains(&slash));
     }
-    let Ok(parsed) = serde_json::from_str::<Value>(&content) else {
+    let Ok(parsed) = serde_json::from_str::<Value>(content) else {
         return false;
     };
     let (container_key, expected) = desired_json_entry(client, &slash);
@@ -654,7 +664,8 @@ pub fn inspect_agent_clients(cli_binary: &Path) -> Result<Vec<AgentClientStatus>
     for client in AgentClient::ALL {
         let (cfg_path, detect_dir) = client_paths(&home, client);
         let detected = cfg_path.is_file() || detect_dir.is_dir();
-        let configured = is_client_configured(client, &cfg_path, cli_binary);
+        let content = read_for_inspection(&cfg_path)?;
+        let configured = matches_client_config(client, &content, cli_binary);
         list.push(AgentClientStatus {
             id: client.id().into(),
             label: client.label().into(),
@@ -762,9 +773,7 @@ pub fn inspect_global_guides() -> Result<Vec<GlobalGuideStatus>> {
     let mut out = Vec::new();
     for (id, label, path, dir) in global_guide_targets(&home) {
         let detected = path.is_file() || dir.is_dir();
-        let installed = fs::read_to_string(&path)
-            .ok()
-            .is_some_and(|text| text.contains("<!-- codeatlas:begin -->"));
+        let installed = read_for_inspection(&path)?.contains("<!-- codeatlas:begin -->");
         out.push(GlobalGuideStatus {
             id: id.into(),
             label: label.into(),
@@ -1012,6 +1021,17 @@ mod tests {
 
     // Serialize env-overriding setup tests inside this module.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn inspection_distinguishes_missing_and_unreadable_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        assert_eq!(read_for_inspection(&path).unwrap(), "");
+        fs::create_dir(&path).unwrap();
+        let message = read_for_inspection(&path).unwrap_err().to_string();
+        assert!(message.contains("Cannot read"));
+        assert!(message.contains("settings.json"));
+    }
 
     #[test]
     fn setup_writes_non_destructive_opencode_codex_claude_vscode_and_global_guides() {

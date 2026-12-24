@@ -860,31 +860,44 @@ fn mcp_config_snippet() -> AppResult<Value> {
     }))
 }
 
-#[tauri::command]
-fn agent_setup_status() -> AppResult<Value> {
-    let overview = atlas_core::setup::setup_overview().map_err(error)?;
-    to_value(overview).map_err(error)
+// Filesystem and PATH operations must not block the WebView's close/retry controls.
+async fn setup_task<T: Serialize>(
+    action: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> AppResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = action().map_err(|err| format!("{err:#}"))?;
+        to_value(result).map_err(error)
+    })
+    .await
+    .map_err(error)?
 }
 
 #[tauri::command]
-fn connect_agent_clients(client: String) -> AppResult<Value> {
-    let cli_path = atlas_core::setup::resolve_cli_binary();
-    let configured =
-        atlas_core::setup::configure_agent_clients(&client, &cli_path, false).map_err(error)?;
-    to_value(configured).map_err(error)
+async fn agent_setup_status() -> AppResult<Value> {
+    setup_task(atlas_core::setup::setup_overview).await
 }
 
 #[tauri::command]
-fn install_global_guide(target: String) -> AppResult<Value> {
-    let installed = atlas_core::setup::install_global_agent_guide(&target).map_err(error)?;
-    to_value(installed).map_err(error)
+async fn connect_agent_clients(client: String) -> AppResult<Value> {
+    setup_task(move || {
+        let cli_path = atlas_core::setup::resolve_cli_binary();
+        atlas_core::setup::configure_agent_clients(&client, &cli_path, false)
+    })
+    .await
 }
 
 #[tauri::command]
-fn add_cli_to_path() -> AppResult<Value> {
-    let cli_path = atlas_core::setup::resolve_cli_binary();
-    let status = atlas_core::setup::install_cli_to_path(&cli_path).map_err(error)?;
-    to_value(status).map_err(error)
+async fn install_global_guide(target: String) -> AppResult<Value> {
+    setup_task(move || atlas_core::setup::install_global_agent_guide(&target)).await
+}
+
+#[tauri::command]
+async fn add_cli_to_path() -> AppResult<Value> {
+    setup_task(|| {
+        let cli_path = atlas_core::setup::resolve_cli_binary();
+        atlas_core::setup::install_cli_to_path(&cli_path)
+    })
+    .await
 }
 
 async fn with_project<T, F>(workspace: State<'_, Workspace>, action: F) -> AppResult<Value>

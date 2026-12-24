@@ -79,8 +79,9 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
 - Without Git, or if the local rule fails, new folders get an internal ignore rule. If warned, check `git status --porcelain` and `git ls-files -- .codeatlas/memory` before staging anything.
 - For builders that only read the project-root `.gitignore`, use **Preview .gitignore** and **Apply rule**, or run `codeatlas git-ignore`, review the path and diff, then run `codeatlas git-ignore --apply <token>` with the returned token. This appends `/.codeatlas/` to the project file. Review its effect on shared memory before committing it.
 
-### 3. Connect Your Coding Agents in 1 Click
-- **Desktop App:** Click **Connect Agents** to automatically register `codeatlas serve`, add `codeatlas` to your `PATH`, and optionally add global workflow instructions.
+### 3. Connect Your Coding Agents
+- **Desktop App:** Open **Connect Agents & CLI**. Choose **Connect** for one client or **Connect all detected** to register `codeatlas serve`. Adding the CLI to `PATH` and installing global instructions are separate actions.
+- If reading settings fails or takes longer than 10 seconds, choose **Retry**. After a partial save, **Retry failed** repeats only the failed writes. Closing the dialog leaves writes in progress.
 - **Or via Terminal CLI:**
   ```sh
   # Auto-detect installed agents (OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, VS Code),
