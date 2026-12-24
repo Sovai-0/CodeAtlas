@@ -25,6 +25,13 @@ export const api = {
   setAutoUpdate: (enabled: boolean, root?: string) => invoke<void>("set_auto_update", { enabled, root }),
   overview: () => invoke<T.Overview>("project_overview"),
   memoryStatus: () => invoke<T.MemoryStatus>("memory_status"),
+  backupFolder: () => open({ directory: true, multiple: false, title: "Choose a private backup folder outside the project" }),
+  backupFile: () => open({ multiple: false, title: "Preview memory backup", filters: [{ name: "CodeAtlas memory", extensions: ["json"] }] }),
+  exportMemory: (folder: string) => invoke<{ path: string; count: number }>("export_memory", { folder }),
+  previewMemory: (file: string) => invoke<T.MemoryPreview>("preview_memory", { file }),
+  restoreMemory: (file: string, folder: string, token: string, replace: string[], exact: boolean) =>
+    invoke<{ changed: boolean; indexed: boolean; safety?: string; count?: number; warning?: string }>(
+      "restore_memory", { file, folder, choices: { token, replace, exact } }),
   openMemoryFolder: () => invoke<void>("open_memory_folder"),
   projectIgnore: (apply?: string) =>
     invoke<{ path: string; diff: string; token: string }>("project_ignore", { apply }),

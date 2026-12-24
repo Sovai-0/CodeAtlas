@@ -546,7 +546,18 @@ pub(crate) fn build_context(
     let max_tokens = max_tokens.min(100_000);
     let detail_key =
         serde_json::to_string(&("context-v10", level.as_str(), max_tokens, scope_paths))?;
-    let query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
+    let mut query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
+    // Invalidate same-query shortcuts after restore without forgetting delivered code.
+    let restore_marker = db
+        .query_row(
+            "SELECT payload FROM context_cache WHERE cache_key = 'memory-restore' AND revision = ?1",
+            [rev.revision],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(marker) = &restore_marker {
+        query_key.push_str(marker);
+    }
 
     let prev_session = session.previous(root, &db, &rev)?;
 
@@ -638,7 +649,19 @@ pub(crate) fn build_context(
     let unseen_memories = |anchors: &[String]| {
         let mut hits =
             memory::search_memory(root, Some(&db), query, anchors, 3).unwrap_or_default();
-        hits.retain(|hit| seen_notes.is_none_or(|seen| !seen.contains(&memory_fingerprint(hit))));
+        if let Some(seen) = seen_notes {
+            hits.retain(|hit| {
+                if seen.contains(&memory_fingerprint(hit)) {
+                    return false;
+                }
+                // Explicit sessions from earlier builds stored only ID, date and anchors.
+                restore_marker.is_some()
+                    || !seen.contains(&note_fingerprint(&format!(
+                        "{:?}",
+                        (&hit.entry.id, hit.entry.updated_at, &hit.stale_anchors)
+                    )))
+            });
+        }
         hits
     };
 

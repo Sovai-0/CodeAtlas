@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
+import { MemoryBackup } from "./MemoryBackup";
 import type * as T from "./types";
 
 const GraphView = lazy(() => import("./GraphView"));
@@ -292,7 +293,7 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
-            {overview && <ProjectMemory key={root} onError={fail} />}
+            <ProjectMemory key={root} onError={fail} />
             <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
@@ -489,7 +490,7 @@ function ProjectMemory({ onError }: { onError: (e: unknown) => void }) {
         <button onClick={() => api.openMemoryFolder().catch(onError)}>Open memory folder</button>
         <button onClick={() => setRefresh(v => v + 1)}>Check Git again</button>
       </>}
-      <p>To back up, stop writers, then copy the entire memory folder outside the project.</p>
+      <MemoryBackup onRestore={() => setRefresh(v => v + 1)} />
       <p>Some build tools only read the project .gitignore. Adding a rule changes this file for everyone who receives it.</p>
       {!preview ? <button disabled={busy} onClick={() => void changeIgnore()}>Preview .gitignore</button> :
         <div className="guide-confirm">

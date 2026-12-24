@@ -936,6 +936,35 @@ where
 }
 
 #[tauri::command]
+async fn export_memory(workspace: State<'_, Workspace>, folder: PathBuf) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        atlas_core::memory::backup::export(root, &folder)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn preview_memory(workspace: State<'_, Workspace>, file: PathBuf) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        atlas_core::memory::backup::preview(root, &file)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_memory(
+    workspace: State<'_, Workspace>,
+    file: PathBuf,
+    folder: PathBuf,
+    choices: atlas_core::memory::backup::Choices,
+) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        atlas_core::memory::backup::restore(root, &file, &folder, choices)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn memory_status(workspace: State<'_, Workspace>) -> AppResult<Value> {
     with_project(workspace, |root| Ok(atlas_core::git::memory_status(root))).await
 }
@@ -1174,6 +1203,9 @@ fn main() {
             add_cli_to_path,
             project_overview,
             memory_status,
+            export_memory,
+            preview_memory,
+            restore_memory,
             project_ignore,
             open_memory_folder,
             project_graph,

@@ -10,7 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub mod backup;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnchorSnapshot {
     pub target: String,
     #[serde(default)]
@@ -19,7 +21,7 @@ pub struct AnchorSnapshot {
     pub body_hash: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryEntry {
     pub id: String,
     /// `decision` | `solved_bug` | `known_issue` | `convention`
@@ -52,7 +54,7 @@ pub struct MemoryHit {
     pub stale_anchors: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conventions {
     #[serde(default)]
     pub rules: Vec<String>,
@@ -98,7 +100,9 @@ pub fn read_conventions(root: &Path) -> Result<Conventions> {
 pub fn add_convention(root: &Path, rule: &str) -> Result<Conventions> {
     let root = project_root(root)?;
     validate_index_dir(&root)?;
-    let mut conv = read_conventions(&root)?;
+    crate::git::initialize(&root)?;
+    let _guard = backup::lock(&root)?;
+    let mut conv = backup::local_conventions(&root)?;
     let clean = rule.trim().to_string();
     if !clean.is_empty() && !conv.rules.iter().any(|r| r == &clean) {
         conv.rules.push(clean);
@@ -236,23 +240,26 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
         })));
     }
 
+    let _guard = backup::lock(&root)?;
     let db_opt = database(&root).ok();
     let rev = db_opt
         .as_ref()
         .and_then(|db| index::last_change(db).ok().flatten())
         .map_or(0, |c| c.revision);
 
-    let existing = read_all_entries(&root)?;
+    let existing = backup::local_entries(&root)?;
     let prefix = match kind {
         "decision" => "dec",
         "solved_bug" => "bug",
         _ => "iss",
     };
     let next_num = existing.iter().filter(|e| e.kind == kind).count() + 1;
-    let id = format!(
-        "{prefix}-{next_num:03}-{}",
-        &blake3::hash(input.title.as_bytes()).to_hex()[..4]
-    );
+    let hash = blake3::hash(input.title.as_bytes()).to_hex();
+    // Imported IDs need not be contiguous.
+    let id = (next_num..)
+        .map(|n| format!("{prefix}-{n:03}-{}", &hash[..4]))
+        .find(|id| !existing.iter().any(|entry| entry.id == *id))
+        .context("Memory IDs exhausted")?;
     let ts = now();
     let anchors = snapshot_anchors(db_opt.as_ref(), &input.anchors);
 
@@ -279,17 +286,21 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
     exports::write_jsonl_public(&path, &kind_entries)?;
 
     // Sync into SQLite FTS + vector index if database exists
-    if let Ok(mut rw_db) = Connection::open(index_dir(&root).join("index.db")) {
-        let _ = sync_memory_index(&mut rw_db, &root);
+    if let Ok(mut rw_db) = backup::open_index(&root) {
+        let _ = sync_locked(&mut rw_db, &root, false);
     }
 
     Ok(with_warning(serde_json::to_value(entry)?))
 }
 
 pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry> {
+    if !matches!(status.trim(), "active" | "archived" | "deleted") {
+        bail!("Unsupported memory status");
+    }
     let root = project_root(root)?;
     validate_index_dir(&root)?;
-    let entries = read_all_entries(&root)?;
+    let _guard = backup::lock(&root)?;
+    let entries = backup::local_entries(&root)?;
     let Some(target) = entries.iter().find(|e| e.id == id).cloned() else {
         bail!("Memory entry {id:?} not found");
     };
@@ -305,15 +316,29 @@ pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry>
         .map(|e| if e.id == id { updated.clone() } else { e })
         .collect();
     exports::write_jsonl_public(&path, &rewritten)?;
-    if let Ok(mut rw_db) = Connection::open(index_dir(&root).join("index.db")) {
-        let _ = sync_memory_index(&mut rw_db, &root);
+    if let Ok(mut rw_db) = backup::open_index(&root) {
+        let _ = sync_locked(&mut rw_db, &root, false);
     }
     Ok(updated)
 }
 
 pub fn sync_memory_index(db: &mut Connection, root: &Path) -> Result<()> {
+    let _guard = backup::lock(root)?;
+    sync_locked(db, root, false)
+}
+
+fn sync_locked(db: &mut Connection, root: &Path, restored: bool) -> Result<()> {
     let entries = read_all_entries(root)?;
     let txn = db.transaction()?;
+    if restored {
+        // The next code revision clears this marker with the rest of the cache.
+        txn.execute("DELETE FROM context_cache", [])?;
+        txn.execute(
+            "INSERT INTO context_cache SELECT 'memory-restore', revision, ?1, hex(randomblob(16))
+             FROM revisions ORDER BY revision DESC LIMIT 1",
+            [now()],
+        )?;
+    }
     txn.execute_batch("DELETE FROM memory_search;")?;
     let mut fts = txn.prepare(
         "INSERT INTO memory_search(mem_id, kind, title, body, anchors) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -373,11 +398,20 @@ pub fn sync_memory_index(db: &mut Connection, root: &Path) -> Result<()> {
                 del.execute([old])?;
             }
         }
+        // A changed ID must never retain its previous vector if ONNX is offline.
+        for (id, ..) in &to_embed {
+            if existing_vecs.contains_key(id) {
+                del.execute([id])?;
+            }
+        }
     }
 
     if !to_embed.is_empty() && semantic::is_semantic_available() {
         let texts: Vec<String> = to_embed.iter().map(|(_, _, _, doc)| doc.clone()).collect();
         if let Some(vecs) = semantic::embed_passages(&texts) {
+            if restored && vecs.len() != to_embed.len() {
+                bail!("Incomplete memory embeddings");
+            }
             let mut ins = txn.prepare(
                 "INSERT OR REPLACE INTO memory_vectors(mem_id, kind, text_hash, dims, vector) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
@@ -385,6 +419,8 @@ pub fn sync_memory_index(db: &mut Connection, root: &Path) -> Result<()> {
                 let bytes: Vec<u8> = v.into_iter().map(|b| b as u8).collect();
                 ins.execute(params![id, kind, hash, 384i64, bytes])?;
             }
+        } else if restored {
+            bail!("Could not embed restored memory");
         }
     }
     txn.commit()?;
@@ -402,7 +438,11 @@ pub fn search_memory(
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let by_id: BTreeMap<&str, &MemoryEntry> = entries.iter().map(|e| (e.id.as_str(), e)).collect();
+    let by_id: BTreeMap<&str, &MemoryEntry> = entries
+        .iter()
+        .filter(|e| e.status == "active")
+        .map(|e| (e.id.as_str(), e))
+        .collect();
     let mut scores: BTreeMap<String, f64> = BTreeMap::new();
 
     // 1. Anchor overlap boost (if a symbol/file in context has a known bug or decision!)

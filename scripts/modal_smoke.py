@@ -27,6 +27,19 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === "recent_projects") return [{name: "Sample", root: "sample"}];
     if (cmd === "open_project") return args.root;
     if (cmd === "project_status") return {phase: "idle"};
+    if (cmd === "memory_status") return {status:"outside_git", decisions_ignored:null};
+    if (cmd === "plugin:dialog|open") return args.options.directory ? "private" : "backup.json";
+    if (cmd === "export_memory") return {count:2,path:"private/copy.json"};
+    if (cmd === "preview_memory") return {
+      created_at: 1, count: 2, new: ["issue"], matching: ["conventions"], local_only:["bug"],
+      conflicts:[{id:"decision",current:{title:"Current title"},incoming:{title:"New title"}}],
+      token:"preview", invalid: window.invalid ? ["Bad entry"] : []
+    };
+    if (cmd === "restore_memory") {
+      window.restored = args;
+      if (window.failSync) throw "Memory index sync failed";
+      return {changed:true, indexed:true, count:3, safety:"private/before.json"};
+    }
     if (cmd === "check_mcp_server") {
       if (args.client !== "first" || args.revision !== "start") throw "Wrong settings";
       if (window.outcome === "failure") throw "CLI missing";
@@ -163,6 +176,40 @@ def check(page):
     page.evaluate("finishCheck()")
     expect(row).to_contain_text("Not checked")
     expect(row).not_to_contain_text("obsolete")
+    page.keyboard.press("Escape")
+
+    memory = page.locator(".memory-info")
+    memory.locator("summary").click()
+    memory.get_by_text("Export memory", exact=True).click()
+    expect(memory).to_contain_text("private/copy.json")
+    review = page.get_by_role("dialog", name="Review memory backup")
+    upload = memory.get_by_text("Import memory", exact=True)
+    apply = review.get_by_role("button", name="Choose folder and restore", exact=True)
+    page.evaluate("window.invalid = true")
+    upload.click()
+    expect(review).to_contain_text("Bad entry")
+    expect(apply).to_be_disabled()
+    page.keyboard.press("Escape")
+    assert page.evaluate("window.restored") is None
+    page.evaluate("window.invalid = false")
+    upload.click()
+    expect(review.get_by_label("Resolve decision")).to_have_value("current")
+    review.get_by_text("Compare current and incoming").click()
+    expect(review).to_contain_text("New title")
+    assert review.evaluate("e => e.scrollWidth <= e.clientWidth")
+    review.get_by_label("Resolve decision").select_option("incoming")
+    page.evaluate("window.failSync = true")
+    apply.click()
+    expect(review.get_by_role("alert")).to_contain_text("sync failed")
+    assert page.evaluate("restored.choices") == {"token":"preview", "replace":["decision"], "exact":False}
+    page.evaluate("window.failSync = false")
+    apply.click()
+    expect(memory).to_contain_text("private/before.json")
+    upload.click()
+    review.get_by_role("checkbox").check()
+    review.get_by_role("button", name="Choose folder and replace all memory").click()
+    expect(review).to_have_count(0)
+    assert page.evaluate("restored.choices.exact")
 
 
 def main():

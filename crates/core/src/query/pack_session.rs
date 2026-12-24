@@ -46,9 +46,17 @@ pub(crate) fn note_fingerprint(text: &str) -> String {
 }
 
 pub(crate) fn memory_fingerprint(hit: &memory::MemoryHit) -> String {
+    // A restore can change the displayed text without changing the timestamp.
+    let e = &hit.entry;
     note_fingerprint(&format!(
         "{:?}",
-        (&hit.entry.id, hit.entry.updated_at, &hit.stale_anchors)
+        (
+            &e.id,
+            e.updated_at,
+            &hit.stale_anchors,
+            &e.title,
+            &e.summary
+        )
     ))
 }
 

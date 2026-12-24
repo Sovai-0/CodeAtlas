@@ -723,7 +723,7 @@ fn compute_symbol_changes(
     Ok(diff)
 }
 
-fn reject_link(path: &Path) -> Result<()> {
+pub(crate) fn reject_link(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
         Ok(info) if !info.is_file() || info.is_symlink() || is_reparse_point(&info) => {
             bail!("Expected a regular index file at {}", path.display());

@@ -1,4 +1,16 @@
 export type Phase = "idle" | "scanning" | "indexing" | "embedding" | "ready" | "cancelled" | "error";
+export interface MemoryPreview {
+  pending: boolean;
+  created_at: number;
+  count: number;
+  new: string[];
+  matching: string[];
+  conflicts: { id: string; current: unknown; incoming: unknown }[];
+  local_only: string[];
+  invalid: string[];
+  token: string;
+}
+
 export interface RecentProject {
   root: string;
   name: string;
