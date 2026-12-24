@@ -7,8 +7,7 @@ export const api = {
   openProject: (root: string) => invoke<string>("open_project", { root }),
   watchProjects: (roots: string[]) => invoke<string[]>("watch_projects", { roots }),
   closeProject: () => invoke<void>("close_project"),
-  removeProject: (root: string, deleteIndex = false) =>
-    invoke<T.RemoveResult>("remove_project", { root, deleteIndex }),
+  removeProject: (root: string) => invoke<T.RemoveResult>("remove_project", { root }),
   mcpConfig: () => invoke<T.McpSnippet>("mcp_config_snippet"),
   setupStatus: () => invoke<T.SetupOverview>("agent_setup_status"),
   connectClients: (client: string) => invoke<T.AgentClientStatus[]>("connect_agent_clients", { client }),

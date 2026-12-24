@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use atlas_core::setup::{update_registered_projects, RegisteredProject as ProjectEntry};
 use atlas_core::{Config, GraphOptions, IndexJob, Progress};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -26,18 +27,6 @@ use tauri::{
 type AppResult<T> = Result<T, String>;
 
 const MAX_RECENT_PROJECTS: usize = 50;
-
-fn default_auto_update() -> bool {
-    true
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ProjectEntry {
-    root: String,
-    name: String,
-    #[serde(default = "default_auto_update")]
-    auto_update: bool,
-}
 
 #[derive(Clone, Serialize)]
 struct ProjectSummary {
@@ -97,14 +86,14 @@ fn same_project_path(left: &str, right: &str) -> bool {
     norm_project_key(left) == norm_project_key(right)
 }
 
-fn persist_recents(path: &Path, recents: &[ProjectEntry]) {
-    if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_ok() {
-            if let Ok(data) = serde_json::to_vec_pretty(recents) {
-                let _ = fs::write(path, data);
-            }
-        }
-    }
+fn persist_recents(
+    workspace: &Workspace,
+    edit: impl FnOnce(&mut Vec<ProjectEntry>) -> anyhow::Result<()>,
+) -> AppResult<()> {
+    let mut recents = workspace.recents.lock().unwrap();
+    *recents = update_registered_projects(&workspace.recents_path, edit)
+        .map_err(|e| format!("Could not save the project list: {e:#}"))?;
+    Ok(())
 }
 
 fn resolve_auto_preference(root: &Path, saved_auto: Option<bool>) -> AppResult<bool> {
@@ -484,6 +473,18 @@ fn register_project_entry(workspace: &Workspace, raw_root: &str) -> AppResult<(S
 
     let auto = resolve_auto_preference(&root, saved_auto)?;
 
+    let project = ProjectEntry {
+        root: root_str,
+        name: atlas_core::project_name(&root),
+        auto_update: auto,
+    };
+    persist_recents(workspace, |recents| {
+        recents.retain(|entry| !same_project_path(&entry.root, &project.root));
+        recents.insert(0, project.clone());
+        recents.truncate(MAX_RECENT_PROJECTS);
+        Ok(())
+    })?;
+
     if has_config {
         if let Ok(mut cfg) = Config::read(&root) {
             if cfg.auto_update != auto {
@@ -493,22 +494,13 @@ fn register_project_entry(workspace: &Workspace, raw_root: &str) -> AppResult<(S
         }
     }
 
-    let project = ProjectEntry {
-        root: root_str,
-        name: atlas_core::project_name(&root),
-        auto_update: auto,
-    };
-    let keep_keys: Vec<String> = {
-        let mut recents = workspace.recents.lock().unwrap();
-        recents.retain(|entry| !same_project_path(&entry.root, &project.root));
-        recents.insert(0, project.clone());
-        recents.truncate(MAX_RECENT_PROJECTS);
-        persist_recents(&workspace.recents_path, &recents);
-        recents
-            .iter()
-            .map(|entry| norm_project_key(&entry.root))
-            .collect()
-    };
+    let keep_keys: Vec<String> = workspace
+        .recents
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|entry| norm_project_key(&entry.root))
+        .collect();
     workspace.prune_evicted_sessions(&keep_keys);
 
     let already_watching = workspace
@@ -548,50 +540,39 @@ fn remove_project(
     workspace: State<'_, Workspace>,
     root: String,
     delete_index: Option<bool>,
+    request: tauri::ipc::Request<'_>,
 ) -> AppResult<Value> {
-    let canonical = atlas_core::project_root(Path::new(&root)).ok();
-    let match_str = canonical
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| root.clone());
-    let key_primary = norm_project_key(&match_str);
-    let key_raw = norm_project_key(&root);
+    // Tauri maps delete_index to deleteIndex. Reject the raw spelling as well.
+    let legacy_delete = matches!(
+        request.body(),
+        tauri::ipc::InvokeBody::Json(body) if body["delete_index"] == true
+    );
+    let delete_requested = legacy_delete || delete_index == Some(true);
+    remove_from_list(&workspace, &root, delete_requested)
+}
 
-    let mut was_selected = false;
-    {
-        let mut selected = workspace.selected.lock().unwrap();
-        if selected
-            .as_ref()
-            .is_some_and(|sel| sel == &key_primary || sel == &key_raw)
-        {
-            *selected = None;
-            was_selected = true;
-        }
+fn remove_from_list(workspace: &Workspace, root: &str, delete_index: bool) -> AppResult<Value> {
+    if delete_index {
+        return Err("Deleting project data is disabled. Use Remove from list instead.".into());
     }
 
-    workspace.stop_key(&key_primary);
-    if key_raw != key_primary {
-        workspace.stop_key(&key_raw);
-    }
-
-    {
-        let mut recents = workspace.recents.lock().unwrap();
-        recents.retain(|entry| {
-            !same_project_path(&entry.root, &match_str) && !same_project_path(&entry.root, &root)
-        });
-        persist_recents(&workspace.recents_path, &recents);
-    }
-
-    let mut deleted_index = false;
-    if delete_index.unwrap_or(false) {
-        if let Some(valid_root) = canonical {
-            deleted_index = atlas_core::remove_index_dir(&valid_root).map_err(error)?;
-        }
-    }
+    // Use the stored path even if the directory disappeared or now points elsewhere.
+    let key = norm_project_key(root);
+    persist_recents(workspace, |recents| {
+        recents.retain(|entry| norm_project_key(&entry.root) != key);
+        Ok(())
+    })?;
+    let was_selected = workspace
+        .selected
+        .lock()
+        .unwrap()
+        .take_if(|selected| selected == &key)
+        .is_some();
+    workspace.stop_key(&key);
     Ok(json!({
         "removed": true,
         "closed_active": was_selected,
-        "deleted_index": deleted_index,
+        "deleted_index": false,
     }))
 }
 
@@ -824,17 +805,14 @@ fn set_auto_update(
     let session = resolve_target_session(&workspace, root)?;
     let root_str = session.root.display().to_string();
 
-    // Always persist in global desktop project settings so deleting .codeatlas never resets this
-    {
-        let mut recents = workspace.recents.lock().unwrap();
-        if let Some(entry) = recents
+    persist_recents(&workspace, |recents| {
+        let entry = recents
             .iter_mut()
             .find(|entry| same_project_path(&entry.root, &root_str))
-        {
-            entry.auto_update = enabled;
-        }
-        persist_recents(&workspace.recents_path, &recents);
-    }
+            .ok_or_else(|| anyhow::anyhow!("Project is no longer in the list"))?;
+        entry.auto_update = enabled;
+        Ok(())
+    })?;
 
     // Only write into <repo>/.codeatlas/config.json if .codeatlas already exists on disk
     // (unless enabling auto-update, which triggers an index build anyway)
@@ -1144,6 +1122,158 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn test_workspace(base: &Path) -> Workspace {
+        let recents_path = base.join("projects.json");
+        let entries = if recents_path.exists() {
+            serde_json::from_slice(&fs::read(&recents_path).unwrap()).unwrap()
+        } else {
+            Vec::new()
+        };
+        Workspace {
+            selected: Mutex::new(None),
+            sessions: Mutex::new(BTreeMap::new()),
+            recents: Mutex::new(entries),
+            recents_path,
+            update_gate: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn add_repo(ws: &Workspace, path: &Path) -> (String, String) {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("lib.rs"), "pub fn example() {}").unwrap();
+        let result = register_project_entry(ws, path.to_str().unwrap()).unwrap();
+        let session = ws.session_by_key(&result.1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while session.progress.lock().unwrap().phase != "ready" {
+            assert!(Instant::now() < deadline, "Index did not become ready");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        result
+    }
+
+    #[test]
+    fn remove_from_list_preserves_data_and_other_watcher() {
+        use atlas_core::memory;
+        let dir = tempfile::tempdir().unwrap();
+        let ws = test_workspace(dir.path());
+        let (a, key_a) = add_repo(&ws, &dir.path().join("a/shared"));
+        let (b, key_b) = add_repo(&ws, &dir.path().join("b/shared"));
+        let other = ws.session_by_key(&key_b).unwrap();
+        let root = Path::new(&a);
+        *ws.selected.lock().unwrap() = Some(key_a.clone());
+        memory::record(
+            root,
+            memory::RecordMemoryInput {
+                kind: "decision".into(),
+                title: "Keep this decision".into(),
+                summary: "Test".into(),
+                details: String::new(),
+                anchors: vec![],
+                tags: vec![],
+                agent: "test".into(),
+            },
+        )
+        .unwrap();
+        memory::add_convention(root, "Keep this rule").unwrap();
+        let data = atlas_core::index_dir(root);
+        fs::write(data.join("personal.txt"), b"unrelated").unwrap();
+        let snapshot = || {
+            [
+                "memory/decisions.jsonl",
+                "memory/conventions.json",
+                "config.json",
+                "personal.txt",
+            ]
+            .map(|file| fs::read(data.join(file)).unwrap())
+        };
+        let before = snapshot();
+        let result = remove_from_list(&ws, &a, false).unwrap();
+        assert_eq!(result["closed_active"], true);
+        assert_eq!(result["deleted_index"], false);
+        assert!(ws.selected.lock().unwrap().is_none());
+        assert!(ws.session_by_key(&key_a).is_none());
+        assert!(Arc::ptr_eq(&other, &ws.session_by_key(&key_b).unwrap()));
+        assert!(!other.stopped.load(Ordering::Acquire));
+        let saved = test_workspace(dir.path());
+        let list = saved.recents.lock().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].root, b);
+        assert!(atlas_core::overview(root).is_ok());
+        assert_eq!(snapshot(), before);
+        register_project_entry(&ws, &a).unwrap();
+        ws.stop_all();
+        assert_eq!(snapshot(), before);
+        let entries = memory::read_all_entries(root).unwrap();
+        assert_eq!(entries[0].title, "Keep this decision");
+    }
+
+    #[test]
+    fn remove_from_list_rejects_delete_and_failed_writes_before_stopping() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = test_workspace(dir.path());
+        let (root, key) = add_repo(&ws, &dir.path().join("repo"));
+        *ws.selected.lock().unwrap() = Some(key.clone());
+        let session = ws.session().unwrap();
+        let before = fs::read(&ws.recents_path).unwrap();
+        let err = remove_from_list(&ws, &root, true).unwrap_err();
+        assert!(err.contains("disabled"));
+        assert_eq!(fs::read(&ws.recents_path).unwrap(), before);
+        assert!(atlas_core::has_index(Path::new(&root)));
+
+        // Prevent writes even when tests run under a privileged account.
+        let lock = ws.recents_path.with_extension("json.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        assert!(remove_from_list(&ws, &root, false).is_err());
+        assert!(register_project_entry(&ws, dir.path().to_str().unwrap()).is_err());
+        assert_eq!(fs::read(&ws.recents_path).unwrap(), before);
+        assert_eq!(ws.recents.lock().unwrap().len(), 1);
+        assert!(Arc::ptr_eq(&session, &ws.session().unwrap()));
+        assert!(!session.stopped.load(Ordering::Acquire));
+        ws.stop_all();
+        let restarted = test_workspace(dir.path());
+        restarted.start_background_recents();
+        let resumed = restarted.session_by_key(&key).unwrap();
+        assert!(resumed.auto.load(Ordering::Acquire));
+        fs::remove_dir(&lock).unwrap();
+        remove_from_list(&restarted, &root, false).unwrap();
+        assert!(resumed.stopped.load(Ordering::Acquire));
+        assert!(test_workspace(dir.path())
+            .recents
+            .lock()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn remove_from_list_keeps_concurrent_additions_and_handles_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = test_workspace(dir.path());
+        let missing = dir.path().join("missing");
+        let path = missing.to_str().unwrap();
+        let entry = |root: &str| ProjectEntry {
+            root: root.into(),
+            name: "shared".into(),
+            auto_update: false,
+        };
+        persist_recents(&ws, |list| {
+            list.push(entry(path));
+            Ok(())
+        })
+        .unwrap();
+        update_registered_projects(&ws.recents_path, |list| {
+            list.push(entry("other"));
+            Ok(())
+        })
+        .unwrap();
+        remove_from_list(&ws, path, false).unwrap();
+        assert!(!missing.exists());
+        assert_eq!(ws.recents.lock().unwrap()[0].root, "other");
+        fs::write(&ws.recents_path, b"invalid").unwrap();
+        assert!(remove_from_list(&ws, "other", false).is_err());
+        assert_eq!(fs::read(&ws.recents_path).unwrap(), b"invalid");
+    }
+
     #[test]
     fn multi_repo_sessions_watch_and_auto_update_concurrently() {
         let base = std::env::temp_dir().join(format!(
@@ -1155,13 +1285,7 @@ mod tests {
         ));
         fs::create_dir_all(&base).unwrap();
 
-        let workspace = Workspace {
-            selected: Mutex::new(None),
-            sessions: Mutex::new(BTreeMap::new()),
-            recents: Mutex::new(Vec::new()),
-            recents_path: base.join("projects.json"),
-            update_gate: Arc::new(Mutex::new(())),
-        };
+        let workspace = test_workspace(&base);
 
         let mut repos = Vec::new();
         for idx in 0..3 {

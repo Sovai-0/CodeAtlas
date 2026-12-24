@@ -25,7 +25,7 @@ export default function App() {
   const [typedPath, setTypedPath] = useState("");
   const [focus, setFocus] = useState<{ id: string; kind: T.GraphKind } | null>(null);
   const [removingRoot, setRemovingRoot] = useState<string | null>(null);
-  const [deleteDotAtlas, setDeleteDotAtlas] = useState(true);
+  const [removing, setRemoving] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
   const selection = useRef(0);
 
@@ -67,6 +67,7 @@ export default function App() {
   }, [root, anyRepoBusy, fail]);
 
   const open = async (r?: string | null) => {
+    setRemovingRoot(null);
     try {
       if (r) {
         selection.current += 1;
@@ -129,8 +130,11 @@ export default function App() {
     catch (e) { fail(e); }
   };
   const removeRepo = async (targetRoot: string) => {
+    if (removing) return;
+    setRemoving(true);
+    setError(null);
     try {
-      const res = await api.removeProject(targetRoot, deleteDotAtlas);
+      const res = await api.removeProject(targetRoot);
       setRemovingRoot(null);
       if (res.closed_active || root === targetRoot) {
         selection.current += 1;
@@ -138,7 +142,22 @@ export default function App() {
       }
       setRecent(await api.recentProjects());
     } catch (e) { fail(e); }
+    finally { setRemoving(false); }
   };
+
+  const confirmRemoval = (path: string) => removingRoot === path && (
+    <div className="confirm-box">
+      <b>Remove from list?</b>
+      <code>{path}</code>
+      Watching will stop. The index, memory and settings will stay on disk.
+      <div className="row">
+        <button disabled={removing} onClick={() => void removeRepo(path)}>
+          {removing ? "Removing…" : "Remove from list"}
+        </button>
+        <button disabled={removing} onClick={() => setRemovingRoot(null)}>Cancel</button>
+      </div>
+    </div>
+  );
 
   // Poll status while a project is open (faster while indexing).
   const phase = status?.phase;
@@ -238,22 +257,10 @@ export default function App() {
                       </div>
                       <span>{r.root}</span>
                     </button>
-                    <button className="recent-del" title="Remove from CodeAtlas" aria-label={`Remove ${r.name}`}
+                    <button className="recent-del" disabled={removing} title="Remove from list" aria-label={`Remove ${r.root} from list`}
                       onClick={() => setRemovingRoot(removingRoot === r.root ? null : r.root)}>×</button>
                   </div>
-                  {removingRoot === r.root && (
-                    <div className="confirm-box">
-                      <b>Remove {r.name} from Atlas?</b>
-                      <label>
-                        <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
-                        Delete .codeatlas folder in repo
-                      </label>
-                      <div className="row">
-                        <button className="danger" onClick={() => void removeRepo(r.root)}>Remove</button>
-                        <button onClick={() => setRemovingRoot(null)}>Cancel</button>
-                      </div>
-                    </div>
-                  )}
+                  {confirmRemoval(r.root)}
                 </div>
               );
             })}
@@ -268,22 +275,10 @@ export default function App() {
                     {phase === "ready" ? "Update" : "Index"}
                   </button>}
               <button onClick={close} title="Return to repository list (background watching continues)">← All repos</button>
-              <button className="recent-del" title="Remove repository from CodeAtlas"
-                onClick={() => setRemovingRoot(removingRoot === root ? null : root)}>Remove</button>
+              <button className="recent-del" disabled={removing} title="Remove from list"
+                onClick={() => setRemovingRoot(removingRoot === root ? null : root)}>Remove from list</button>
             </div>
-            {removingRoot === root && (
-              <div className="confirm-box">
-                <b>Stop watching &amp; remove repository?</b>
-                <label>
-                  <input type="checkbox" checked={deleteDotAtlas} onChange={(e) => setDeleteDotAtlas(e.target.checked)} />
-                  Delete .codeatlas folder in repo
-                </label>
-                <div className="row">
-                  <button className="danger" onClick={() => void removeRepo(root)}>Remove</button>
-                  <button onClick={() => setRemovingRoot(null)}>Cancel</button>
-                </div>
-              </div>
-            )}
+            {confirmRemoval(root)}
             <div className={`status ${phase}`}>
               <div className="srow"><span className="dot" />{phase}<em>{busy ? `${status!.current}/${status!.total}` : ""}</em></div>
               {busy && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}

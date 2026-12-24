@@ -208,6 +208,31 @@ pub fn read_registered_projects() -> Vec<RegisteredProject> {
         .unwrap_or_default()
 }
 
+/// Serialize CLI and Desktop edits across atomic replacements of projects.json.
+pub fn update_registered_projects(
+    path: &Path,
+    edit: impl FnOnce(&mut Vec<RegisteredProject>) -> Result<()>,
+) -> Result<Vec<RegisteredProject>> {
+    let parent = path.parent().context("Missing project list directory")?;
+    fs::create_dir_all(parent)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("json.lock"))?;
+    if !fs4::fs_std::FileExt::try_lock_exclusive(&lock)? {
+        bail!("Another process is updating the project list. Try again.");
+    }
+    let mut entries = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    edit(&mut entries)?;
+    write_regular_file(path, &serde_json::to_vec_pretty(&entries)?)?;
+    Ok(entries)
+}
+
 pub fn registered_indexed_projects() -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -256,29 +281,25 @@ pub fn register_cli_indexed_project(root: &Path) {
     };
     let root_str = clean.display().to_string();
     let key = norm_path_key(&root_str);
-    let mut entries = read_registered_projects();
-    let prev_auto = entries
-        .iter()
-        .find(|e| norm_path_key(&e.root) == key)
-        .map(|e| e.auto_update)
-        .unwrap_or(true);
-    entries.retain(|e| norm_path_key(&e.root) != key);
-    entries.insert(
-        0,
-        RegisteredProject {
-            root: root_str,
-            name: project_name(&clean),
-            auto_update: prev_auto,
-        },
-    );
-    entries.truncate(MAX_REGISTERED_PROJECTS);
-    if let Some(parent) = reg_path.parent() {
-        if fs::create_dir_all(parent).is_ok() {
-            if let Ok(bytes) = serde_json::to_vec_pretty(&entries) {
-                let _ = fs::write(&reg_path, bytes);
-            }
-        }
-    }
+    // Registration remains best-effort after a successful CLI index.
+    let _ = update_registered_projects(&reg_path, |entries| {
+        let prev_auto = entries
+            .iter()
+            .find(|e| norm_path_key(&e.root) == key)
+            .map(|e| e.auto_update)
+            .unwrap_or(true);
+        entries.retain(|e| norm_path_key(&e.root) != key);
+        entries.insert(
+            0,
+            RegisteredProject {
+                root: root_str,
+                name: project_name(&clean),
+                auto_update: prev_auto,
+            },
+        );
+        entries.truncate(MAX_REGISTERED_PROJECTS);
+        Ok(())
+    });
 }
 
 /// Resolves the `codeatlas` CLI executable from either `codeatlas` itself or `codeatlas-desktop`

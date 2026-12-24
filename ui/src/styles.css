@@ -44,10 +44,12 @@ h2, h3, h4 { margin: 0 0 6px; } h4 { margin-top: 16px; font-size: 11px; text-tra
 .recent-row { display: flex; gap: 4px; align-items: stretch; margin-bottom: 6px; }
 .recent-row .recent { margin-bottom: 0; flex: 1; min-width: 0; }
 .recent-del { flex: none; padding: 0 9px; color: var(--muted); }
-.recent-del:hover { color: var(--err); border-color: var(--err); }
 button.danger { background: var(--err); color: #fff; border-color: var(--err); font-weight: 600; }
 .confirm-box { background: var(--surface2); border: 1px solid var(--border); padding: 10px; border-radius: 8px; margin: 8px 0; font-size: 12px; }
-.confirm-box label { display: flex; gap: 6px; align-items: center; margin: 6px 0; cursor: pointer; }
+.confirm-box code { display: block; margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.confirm-box .row, .proj + .row { flex-wrap: wrap; }
+.confirm-box button, .proj + .row button { white-space: normal; }
+.confirm-box .row button:first-child { flex: 2; }
 .recent span, .proj span { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .proj { margin-bottom: 10px; overflow: hidden; }
 .project-path { display: flex; gap: 5px; margin-top: 8px; }
@@ -132,6 +134,8 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .finding { margin-top: 8px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .side { width: 210px; }
+  .side .brand { flex-wrap: wrap; }
+  .confirm-box .row, .proj + .row, .guide .row { flex-direction: column; }
   .detail { width: min(360px, 50vw); position: absolute; right: 0; top: 53px; bottom: 0; z-index: 4; }
 }
 @media (prefers-reduced-motion: reduce) {

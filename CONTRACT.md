@@ -36,4 +36,6 @@ For mixed implementation and test queries, `atlas_context` prioritizes implement
 
 ## Desktop Bridge (`apps/desktop` + `ui/`)
 
-Single-instance Tauri v2 desktop app with tray click-to-show, global per-project `auto_update` persistence in `app_config_dir()/projects.json`, safe `remove_project(root, deleteIndex)` stopping `notify` watchers, bundled `codeatlas` CLI/MCP binary, and bundled offline `models/multilingual-e5-small-int8/` ONNX resources.
+Single-instance Tauri v2 desktop app with tray click-to-show, global per-project `auto_update` persistence in `app_config_dir()/projects.json`, bundled `codeatlas` CLI/MCP binary, and bundled offline `models/multilingual-e5-small-int8/` ONNX resources.
+
+`remove_project(root)` saves the list atomically before stopping the selected repository's watcher. It preserves the entire project directory, including the index, memory and settings. Legacy `deleteIndex: true` requests fail before any changes. Successful responses retain `deleted_index: false`. A failed list write leaves the selection and watchers intact.

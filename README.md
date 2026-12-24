@@ -63,6 +63,7 @@ Download the latest prebuilt package for your OS from [**GitHub Releases**](http
 Both the Desktop installer and the portable archive bundle the `codeatlas` CLI/MCP binary **and** the offline INT8 `multilingual-e5-small` ONNX model — no Python or HuggingFace download required at runtime.
 
 ### 2. Index Your Repository
+- **Remove from list** stops Desktop monitoring for the displayed path. The index, project memory and settings stay on disk. Add the same folder again to resume.
 - **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db`, automatically adds `.codeatlas/` to `.gitignore` and `.git/info/exclude`, and keeps watching file changes in real time from the system tray.
 - **Or via Terminal CLI:**
   ```sh
