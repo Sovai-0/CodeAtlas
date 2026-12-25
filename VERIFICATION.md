@@ -26,8 +26,11 @@
    - Anti-hijack hybrid search calibration prevents zero-overlap semantic neighbors from outranking multi-term lexical hits.
    - Live `embedding M/N` batch progress streaming across CLI and Desktop UI.
    - `~28%` BPE token quota on `[memory]` in compact `L1`–`L4` context packs + OOP class-only query method targeting (`CastManager SpellRegistry` resolves active methods for `[chain]` and `[read]`).
-3. **Live Headless Agent A/B Evaluation (18 live Codex runs across 3 repositories):**
-   - On zero-filename symptom tasks (cross-lingual Russian symptom -> English TypeScript/Go/Java codebases up to `1,190` files), CodeAtlas `0.4.3` reduced shell exploration commands by **40%–57%** (`7 -> 3`, `5 -> 3`, `4 -> 2`) and cut raw shell stdout volume by **45%** (`26.8 KB -> 14.8 KB`).
+<a id="historical-shell"></a>
+
+### Historical shell activity
+
+CodeAtlas 0.4.3, 18 Codex runs across three repositories. The original published exploratory shell command counts were 7 → 3 (57% fewer), 5 → 3 (40%) and 4 → 2 (50%). Separately, reported shell stdout fell from 26.8 KB to 14.8 KB (about 45%). Only the published aggregates are available for this comparison. The complete original logs could not be verified. These numbers do not measure session tokens or cost.
 
 ---
 
@@ -54,7 +57,78 @@
 
 ---
 
-## Retrieval & BPE Token Benchmark Summary (`scripts/agent_bench.py`, `o200k_base`)
+## Retrieval baseline
+
+Windows x64, CodeAtlas 0.5.0, isolated Git snapshots, local ONNX, L2, 1500 tokens, o200k_base. One run per snapshot. Values within each cell follow case order in [the original suite](scripts/agent_bench.py) or [the holdout](scripts/metrics_holdout.json). Read BPE counts suggested source ranges with overlaps removed. ACF counts the returned context. A path hit alone cannot establish correct line coverage.
+
+| Snapshot | Focus hits | Focus or read | ACF by case | Total ACF | Read BPE by case |
+|---|---|---|---|---:|---|
+| b73b5ee | 7/7 | 7/7 | 489, 513, 353, 161 | 1516 | 870, 1239, 781, 203 |
+| 5e835fd | 5/7 | 6/7 | 372, 513, 353, 173 | 1411 | 966, 1221, 781, 220 |
+| 70f661b | 6/7 | 6/7 | 489, 513, 341, 167 | 1510 | 885, 1221, 781, 211 |
+| 70f661b holdout | 4/6 | 5/6 | 384, 260, 290, 363 | 1297 | 935, 716, 845, 469 |
+
+Keep the suite hashes starting with `b098c55092e3` and `27dd950ac095` separate. The original score counts distinct expected paths in pack items. At 5e835fd, the budget query still recommends reading query/mod.rs but drops it from focus. The desktop removal task expects core/lib.rs even after removal stopped deleting project data. Swapping only desktop main.rs from 09adbe7 into b73b5ee reproduced 5/7. Restoring the old file in 5e835fd restored 7/7. Both CLI builds reproduced the snapshot difference. Keep this historical case unchanged for comparison.
+
+On the same indexed copy of 70f661b, all eight ACF responses matched byte for byte between the original CLI and the instrumented CLI. Separate clean-copy runs both measured 6/7 and 1510 BPE for the original suite (ripgrep excerpts 1/7 and 4799 BPE). The isolated benchmark includes a one-file incremental probe before the queries.
+
+A separate one-file fixture with memory returned identical ACF before and after instrumentation at budgets 0, 1, 120 and 1500 (0, 7, 116 and 116 used tokens). Budget 1 retained the single compact coordinate. A repeat was marked unchanged until the file was edited.
+
+## Paired results
+
+One pair per task on public CodeAtlas 70f661b (switch from 5e835fd), Windows x64, CodeAtlas 0.5.0, codex-cli 0.174.0, gpt-6-astra low. Each arm used an independent copy and fresh ephemeral session, read-only, 180 s timeout, six calls requested, Atlas budget 1200. Backend caching was uncontrolled. [Prompts and scoring](scripts/paired_metrics.py) require completion, path and line citations and task-specific strings. This is a check of answers, with no agent edits or automatic proof of line correctness.
+
+| Task | Arm | Pass | Input | Cached within input | Output | Total | MCP incl. Atlas | Atlas | Shell | ACF BPE | Seconds |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| symptom | control | no | 92624 | 83476 | 400 | 93024 | 0 | 0 | 2 | 0 | 20.797 |
+| symptom | atlas | no | 138521 | 126896 | 927 | 139448 | 2 | 2 | 2 | 479 | 47.64 |
+| symbol | atlas | yes | 118141 | 112973 | 395 | 118536 | 4 | 1 | 0 | 296 | 30.844 |
+| symbol | control | yes | 134856 | 124408 | 357 | 135213 | 5 | 0 | 0 | 0 | 31.047 |
+| cross | control | yes | 114133 | 93425 | 369 | 114502 | 5 | 0 | 0 | 0 | 24.641 |
+| cross | atlas | yes | 99061 | 93195 | 421 | 99482 | 4 | 1 | 0 | 275 | 26.547 |
+| switch | atlas | yes | 124077 | 115775 | 528 | 124605 | 6 | 1 | 0 | 449 | 37.172 |
+| switch | control | yes | 122333 | 114525 | 477 | 122810 | 5 | 0 | 0 | 0 | 31.594 |
+| single | control | yes | 73350 | 70213 | 312 | 73662 | 2 | 0 | 0 | 0 | 21.657 |
+| single | atlas | yes | 75586 | 71678 | 290 | 75876 | 2 | 1 | 0 | 201 | 27.344 |
+| grep | atlas | yes | 94510 | 90957 | 223 | 94733 | 3 | 1 | 0 | 355 | 22.89 |
+| grep | control | yes | 72696 | 70180 | 181 | 72877 | 2 | 0 | 0 | 0 | 19.703 |
+
+Both arms passed 5/6. Native shell approval failed on both symptom runs (stdout unavailable). Both arms used the same MCP file reader on the remaining tasks (zero shell stdout bytes). Two branch setup errors occurred before any model call. Those slots ran after setup was fixed. The table follows scheduled order. Some runs overlapped other work, so wall times are descriptive only.
+
+| Median [min, max], six per arm | Control | Atlas |
+|---|---:|---:|
+| total_tokens | 103763 [72877, 135213] | 109009 [75876, 139448] |
+| uncached_input_tokens | 8478 [2516, 20708] | 5517 [3553, 11625] |
+| output_tokens | 363 [181, 477] | 408 [223, 927] |
+| wall_s | 23.149 [19.703, 31.594] | 29.094 [22.89, 47.64] |
+| mcp | 3.5 [0, 5] | 3.5 [2, 6] |
+| acf_bpe | 0 [0, 0] | 325.5 [201, 479] |
+
+Including failures, total tokens were 612088 control and 652680 Atlas. Successful pairs alone used 519064 and 513232 respectively. Atlas used fewer total tokens twice and more three times. Prices were unavailable. This sample cannot establish general savings.
+
+Index preparation is separate from session time. Cold index median 14.195 s (9.937–15.906, six copies), five no-op updates median 0.047 s (0.047–0.063), one branch update 2.078 s. Index directory size ranged from 14663109 to 14966182 bytes. The seven generic tool definitions occupied 6897 bytes or 1602 BPE as compact JSON. Client-specific prompt overhead is unknown.
+
+## Reproduce metrics
+
+Use Python 3.10+, Git, ripgrep and the local ONNX model. Run from the repository root with a private output directory outside the checkout. Keep raw reports, logs and copies local. Use the same release binary for comparisons. The recorded live binary SHA-256 was `f157a06ff58be20b07e1e62decee6015fac7eb9bc45af253555d90f547be5828`.
+
+```sh
+cargo build --locked --release -p codeatlas
+cargo build --locked --release -p atlas-core --example measure_bpe
+python scripts/agent_bench.py target/release/codeatlas --rev 70f661b --out ../baseline.json
+python scripts/agent_bench.py target/release/codeatlas --rev 70f661b --suite scripts/metrics_holdout.json --out ../holdout.json
+```
+
+Repeat with the other revisions in the table. On Windows append `.exe` to executable paths. The following separate experiment requires Codex CLI. **Adding --live spends quota and sends public source to the model** (up to 12 runs). Omit that flag for a dry run. Keep it out of CI.
+
+```sh
+python scripts/paired_metrics.py --work ../private-runs --binary target/release/codeatlas --model gpt-6-astra --live
+python scripts/session_report.py ../private-runs --counter target/release/examples/measure_bpe --server target/release/codeatlas --out ../summary.json
+```
+
+For known rates add `--prices UNCACHED CACHED OUTPUT` per million tokens to the report command. To view the summary in Desktop, copy only the reviewed summary to the indexed project's `.codeatlas/metrics/agent_benchmark.json`.
+
+## Historical retrieval & BPE token benchmark summary
 
 Measured on isolated clean copies (`max_tokens = 1500`, `L2` ACF vs `ripgrep` baseline):
 

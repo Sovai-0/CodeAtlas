@@ -1689,7 +1689,7 @@ pub fn metrics(root: &Path) -> Result<Value> {
         row.get::<_, u64>(0)
     })?;
     let vectors: usize = db.query_row("SELECT COUNT(*) FROM symbol_vectors", [], |r| r.get(0))?;
-    let memories_count = memory::read_all_entries(root).map_or(0, |m| m.len());
+    let memories_count = memory::read_all_entries(root).ok().map(|m| m.len());
     Ok(json!({
         "latest": index::last_change(&db)?,
         "benchmark": benchmark,
@@ -1703,12 +1703,50 @@ pub fn metrics(root: &Path) -> Result<Value> {
     }))
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BenchmarkCase {
     pub query: String,
     pub expected_paths: Vec<String>,
     #[serde(default)]
     pub expected_symbols: Vec<String>,
+}
+
+fn savings_percent(baseline: usize, actual: usize) -> Option<f64> {
+    (baseline != 0)
+        .then(|| ((baseline as f64 - actual as f64) * 1000.0 / baseline as f64).round() / 10.0)
+}
+
+// Count the union of suggested source lines once per file, independently of ACF.
+fn read_cost(db: &Connection, spans: &[Span]) -> Result<Option<usize>> {
+    let mut ranges = BTreeMap::<&str, Vec<(u32, u32)>>::new();
+    for span in spans {
+        ranges
+            .entry(&span.path)
+            .or_default()
+            .push((span.start_line, span.end_line));
+    }
+    let mut total = 0;
+    for (path, mut windows) in ranges {
+        let Some((_, text, _)) = stored_file(db, path)? else {
+            return Ok(None);
+        };
+        windows.sort_unstable();
+        let mut last = 0;
+        let mut lines = Vec::new();
+        let source: Vec<_> = text.lines().collect();
+        for (start, end) in windows {
+            let start = start.max(last + 1);
+            if start <= end {
+                let Some(slice) = source.get((start - 1) as usize..end as usize) else {
+                    return Ok(None);
+                };
+                lines.extend_from_slice(slice);
+                last = end;
+            }
+        }
+        total += budget::count_tokens(&lines.join("\n"));
+    }
+    Ok(Some(total))
 }
 
 pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> Result<Value> {
@@ -1720,7 +1758,7 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
     let has_rg = std::process::Command::new("rg")
         .arg("--version")
         .output()
-        .is_ok();
+        .is_ok_and(|out| out.status.success());
     let mut results = Vec::new();
     let mut total_atlas_tokens = 0usize;
     let mut total_rg_tokens = 0usize;
@@ -1742,6 +1780,16 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
         let acf = format::render_context_acf(&pack);
         let atlas_tokens = budget::count_tokens(&acf);
         let atlas_ms = started.elapsed().as_micros() as f64 / 1000.0;
+        let mut evidence: BTreeSet<_> = pack.read_spans.iter().map(|s| s.path.as_str()).collect();
+        let mut ranked = Vec::new();
+        for item in &pack.items {
+            let path = item.node.span.path.as_str();
+            evidence.insert(path);
+            if !ranked.contains(&path) {
+                ranked.push(path);
+            }
+        }
+        let read_tokens = read_cost(&db, &pack.read_spans)?;
 
         let paths = pack
             .items
@@ -1781,6 +1829,9 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
                         &pattern,
                     ])
                     .output()?;
+                if !matches!(raw.status.code(), Some(0 | 1)) {
+                    bail!("ripgrep failed while measuring the baseline");
+                }
                 String::from_utf8_lossy(&raw.stdout)
                     .lines()
                     .map(|p| p.trim_start_matches("./").replace('\\', "/"))
@@ -1850,6 +1901,12 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
             "expected_paths": case.expected_paths,
             "expected_symbols": case.expected_symbols,
             "codeatlas": {
+                "ranked_paths": ranked,
+                "top_three_hits": case.expected_paths.iter().filter(|p| ranked.iter().take(3).any(|path| *path == p.as_str())).count(),
+                "focus_or_read_hits": case.expected_paths.iter().filter(|p| evidence.contains(p.as_str())).count(),
+                "read_spans": pack.read_spans,
+                "read_bpe_tokens": read_tokens,
+                "acf_hash": blake3::hash(acf.as_bytes()).to_hex().to_string(),
                 "files": paths,
                 "files_read": paths.len(),
                 "estimated_context_tokens": atlas_tokens,
@@ -1872,13 +1929,11 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
         }));
     }
 
-    let token_savings_pct = if total_rg_tokens > 0 && total_atlas_tokens < total_rg_tokens {
-        ((total_rg_tokens - total_atlas_tokens) as f64 / total_rg_tokens as f64) * 100.0
-    } else {
-        0.0
-    };
-
     Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "generated_at": now(),
+        "case_set": blake3::hash(&serde_json::to_vec(cases)?).to_hex().to_string(),
+        "baseline": if has_rg { "ripgrep" } else { "indexed regex" },
         "project": project.name,
         "revision": project.revision,
         "max_tokens": budget_limit,
@@ -1889,11 +1944,20 @@ pub fn benchmark(root: &Path, cases: &[BenchmarkCase], budget_limit: usize) -> R
             "rg_path_recall": format!("{total_rg_hits}/{total_expected}"),
             "total_atlas_bpe_tokens": total_atlas_tokens,
             "total_rg_bpe_tokens": total_rg_tokens,
-            "retrieval_token_savings_pct": (token_savings_pct * 10.0).round() / 10.0,
+            "retrieval_token_savings_pct": savings_percent(total_rg_tokens, total_atlas_tokens),
+            "retrieval_tokens_saved": total_rg_tokens as i64 - total_atlas_tokens as i64,
         },
         "usage": metrics(root)?["estimated_full_source_tokens"],
         "cases": results
     }))
+}
+
+#[test]
+fn retrieval_delta_preserves_losses_and_missing_base() {
+    assert_eq!(savings_percent(1000, 800), Some(20.0));
+    assert_eq!(savings_percent(1000, 1000), Some(0.0));
+    assert_eq!(savings_percent(1000, 1200), Some(-20.0));
+    assert_eq!(savings_percent(0, 1200), None);
 }
 
 pub(crate) fn graph_rows<T: serde::de::DeserializeOwned>(

@@ -98,6 +98,8 @@ export interface ContextResult {
 }
 export interface ChangeEntry { revision: number; indexed_at: number; added: number; modified: number; removed: number; duration_ms: number; parsed: number; paths: Record<string, string[]>; architecture?: Record<string, string[]> }
 export interface RetrievalMetrics {
+  focus_or_read_hits?: number;
+  read_bpe_tokens?: number | null;
   files_read: number; path_hits: number; expected_path_count?: number; estimated_context_tokens: number; milliseconds: number;
 }
 export interface BenchmarkCase {
@@ -105,11 +107,18 @@ export interface BenchmarkCase {
 }
 export interface BenchmarkSummary {
   atlas_path_recall: string; rg_path_recall: string;
-  total_atlas_bpe_tokens: number; total_rg_bpe_tokens: number; retrieval_token_savings_pct: number;
+  total_atlas_bpe_tokens: number; total_rg_bpe_tokens: number; retrieval_token_savings_pct: number | null;
 }
 export interface Metrics {
   latest: ChangeEntry | null;
-  benchmark: { max_tokens: number; summary?: BenchmarkSummary; cases: BenchmarkCase[] } | null;
+  benchmark: { version?: string; revision?: number; generated_at?: number; case_set?: string;
+    baseline?: string; tokenizer?: string; max_tokens: number; summary?: BenchmarkSummary; cases: BenchmarkCase[] } | null;
+  agent_benchmark?: {
+    format: string; model: string; client: string; codeatlas: string; generated_at: number;
+    revision: string; suite: string; budget: number;
+    runs: { task: string; arm: string; input_tokens: number | null; cached_input_tokens: number | null;
+      output_tokens: number | null; mcp: number | null; shell: number | null; wall_s: number | null; success: boolean }[];
+  } | null;
   estimated_full_source_tokens: number; indexed_source_bytes: number;
   semantic_enabled?: boolean; symbol_vectors?: number; memory_entries?: number;
   agent_actual_tokens: unknown;

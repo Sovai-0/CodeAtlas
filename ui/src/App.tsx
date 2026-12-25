@@ -712,36 +712,64 @@ function ChangesTab({ onError }: { onError: (e: unknown) => void }) {
 
 function MetricsTab({ onError }: { onError: (e: unknown) => void }) {
   const [m, setM] = useState<T.Metrics | null>(null);
-  useEffect(() => { api.metrics().then(setM).catch(onError); }, [onError]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    api.metrics().then(result => { if (active) setM(result); }).catch(e => {
+      if (active) { setError(errMsg(e)); onError(e); }
+    });
+    return () => { active = false; };
+  }, [onError]);
+  if (error) return <p role="alert" className="pad">{error}</p>;
   if (!m) return <p className="muted pad">Loading…</p>;
-  const sum = m.benchmark?.summary;
-  const savedTokens = sum ? Math.max(0, sum.total_rg_bpe_tokens - sum.total_atlas_bpe_tokens) : null;
+  const report = m.benchmark;
+  const sum = report?.summary;
+  const live = m.agent_benchmark;
+  const count = (n?: number | null) => n == null ? "No data" : n.toLocaleString();
+  const delta = (base: number, actual: number) => {
+    if (!Number.isFinite(base) || !Number.isFinite(actual)) return <span>No data</span>;
+    const diff = base - actual;
+    const pct = base > 0 ? (Math.abs(diff) * 100 / base).toFixed(1) + "%" : "N/A";
+    return <span className={diff > 0 ? "add" : diff < 0 ? "rem" : ""}>
+      {diff === 0 ? "No change" : diff > 0 ? "Saved" : "Extra spent"} · {count(Math.abs(diff))} BPE ({pct})
+    </span>;
+  };
   return (
     <div className="scroll pad">
       <div className="metric-grid">
-        <div><small>Full-source BPE estimate</small><strong>{m.estimated_full_source_tokens.toLocaleString()}</strong></div>
-        <div><small>Last index duration</small><strong>{m.latest?.duration_ms.toLocaleString() ?? "—"} ms</strong></div>
-        <div><small>Semantic ONNX vectors</small><strong>{m.semantic_enabled ? (m.symbol_vectors ?? 0).toLocaleString() : "Disabled"}</strong></div>
-        <div><small>Project memory items</small><strong>{(m.memory_entries ?? 0).toLocaleString()}</strong></div>
+        <div><small>Full source estimate · bytes / 4</small><strong>{count(m.estimated_full_source_tokens)}</strong></div>
+        <div><small>Last index duration</small><strong>{m.latest ? count(m.latest.duration_ms) + " ms" : "No data"}</strong></div>
+        <div><small>Semantic ONNX vectors</small><strong>{m.semantic_enabled ? count(m.symbol_vectors) : "Disabled"}</strong></div>
+        <div><small>Project memory items</small><strong>{count(m.memory_entries)}</strong></div>
       </div>
-      {sum && (
-        <>
-          <h4>Token Savings Calculator (BPE Measured)</h4>
-          <div className="metric-grid" style={{ marginTop: 8 }}>
-            <div><small>Savings vs rg baseline</small><strong className="add">{sum.retrieval_token_savings_pct}%</strong></div>
-            <div><small>Tokens saved</small><strong className="add">{savedTokens?.toLocaleString()}</strong></div>
-            <div><small>With CodeAtlas (ACF)</small><strong>{sum.total_atlas_bpe_tokens.toLocaleString()} tok · {sum.atlas_path_recall} recall</strong></div>
-            <div><small>Without CodeAtlas (rg)</small><strong>{sum.total_rg_bpe_tokens.toLocaleString()} tok · {sum.rg_path_recall} recall</strong></div>
-          </div>
-        </>
-      )}
-      <h4>Benchmark Cases</h4>
-      {m.benchmark ? <table className="tbl"><thead><tr><th>Task</th><th>Paths found</th><th>BPE tokens (ACF vs rg)</th><th>Time</th></tr></thead>
-        <tbody>{m.benchmark.cases.map((test) => <tr key={test.query}><td>{test.query}</td>
-          <td>{test.codeatlas.path_hits}/{test.expected_path_count} · rg {test.ripgrep.path_hits}/{test.expected_path_count}</td>
-          <td>{test.codeatlas.estimated_context_tokens.toLocaleString()} · rg {test.ripgrep.estimated_context_tokens.toLocaleString()}</td>
-          <td>{Math.round(test.codeatlas.milliseconds)} ms · rg {Math.round(test.ripgrep.milliseconds)} ms</td></tr>)}</tbody></table>
-        : <p className="muted">Run `codeatlas benchmark --cases cases.json` to measure recall and BPE token savings.</p>}
+      <h4>Retrieval · L2 context</h4>
+      {report && sum && Array.isArray(report.cases) ? <>
+        <p className="muted">benchmark.json · CodeAtlas {report.version ?? "unknown version"} · {report.generated_at ? date(report.generated_at) : "date unavailable"} ·
+          {" "}revision {report.revision ?? "—"} · {report.cases.length} tasks · set {report.case_set?.slice(0, 12) ?? "unknown"} · budget {count(report.max_tokens)} · {report.tokenizer}</p>
+        {m.latest && report.revision != null && report.revision !== m.latest.revision && <p className="mod">This report covers an earlier index revision.</p>}
+        <div className="metric-grid">
+          <div><small>ACF · focus paths</small><strong>{count(sum.total_atlas_bpe_tokens)} BPE · {sum.atlas_path_recall}</strong></div>
+          <div><small>{report.baseline ?? "Baseline"} · excerpts</small><strong>{count(sum.total_rg_bpe_tokens)} BPE · {sum.rg_path_recall}</strong></div>
+          <div><small>Difference from baseline</small><strong>{delta(sum.total_rg_bpe_tokens, sum.total_atlas_bpe_tokens)}</strong></div>
+        </div>
+        <p className="muted">Read BPE estimates the suggested source lines with overlaps removed. Session usage is measured separately.</p>
+        <table className="tbl"><thead><tr><th>Task</th><th>Focus / with reads / baseline</th><th>ACF / baseline</th><th>Read BPE</th><th>Difference</th></tr></thead>
+          <tbody>{report.cases.map(({query, codeatlas: a, ripgrep: b, expected_path_count: n}, i) =>
+            <tr key={i}><td>{query}<br /><small>{Math.round(a.milliseconds)} ms / {Math.round(b.milliseconds)} ms</small></td>
+              <td>{a.path_hits}/{n} · {a.focus_or_read_hits == null ? "—" : a.focus_or_read_hits + "/" + n} · {b.path_hits}/{n}</td>
+              <td>{count(a.estimated_context_tokens)} / {count(b.estimated_context_tokens)}</td><td>{count(a.read_bpe_tokens)}</td>
+              <td>{delta(b.estimated_context_tokens, a.estimated_context_tokens)}</td></tr>)}</tbody></table>
+      </> : <p>No retrieval data. Save a JSON array such as <code>{'[{"query":"entry point","expected_paths":["src/main.rs"]}]'}</code> in cases.json,
+        or choose an existing file with <code>codeatlas benchmark --cases cases.json --max-tokens 1500</code> in this project. Reopen Metrics after running.</p>}
+      <h4>Codex sessions · actual usage</h4>
+      {live?.format === "paired-v1" && Array.isArray(live.runs) ? <>
+        <p className="muted">agent_benchmark.json · {live.model} · {live.client} · {live.codeatlas} · {date(live.generated_at)} · {live.revision.slice(0, 10)} ·
+          {" "}set {live.suite.slice(0, 12)} · requested budget {live.budget}. Cached tokens are included in input.</p>
+        <table className="tbl"><thead><tr><th>Task / arm</th><th>Input</th><th>Cached</th><th>Output</th><th>MCP / shell</th><th>Seconds</th><th>Check</th></tr></thead>
+          <tbody>{live.runs.map((r,i) => <tr key={i}><td>{r.task} · {r.arm}</td><td>{count(r.input_tokens)}</td>
+            <td>{count(r.cached_input_tokens)}</td><td>{count(r.output_tokens)}</td><td>{count(r.mcp)} / {count(r.shell)}</td>
+            <td>{count(r.wall_s)}</td><td>{r.success ? "Pass" : "Fail"}</td></tr>)}</tbody></table>
+      </> : <p className="muted">No paired session data. Load a paired-v1 report as .codeatlas/metrics/agent_benchmark.json. Live runs consume Codex quota.</p>}
     </div>
   );
 }

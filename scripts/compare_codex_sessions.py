@@ -89,21 +89,21 @@ def parse_session(path: Path, execution_events: dict | None = None) -> dict | No
                     first_limit_week = float(s_used)
                 last_limit_week = float(s_used)
 
-    if not final_usage:
+    if not meta and not final_usage:
         return None
-
-    inp = int(final_usage.get("input_tokens", 0))
-    cached = int(final_usage.get("cached_input_tokens", 0))
-    uncached = max(0, inp - cached)
-    out = int(final_usage.get("output_tokens", 0))
-    reasoning = int(final_usage.get("reasoning_output_tokens", 0))
-    total = int(final_usage.get("total_tokens", inp + out))
+    usage = final_usage or {}
+    inp = usage.get("input_tokens")
+    cached = usage.get("cached_input_tokens")
+    uncached = inp - cached if None not in (inp, cached) and inp >= cached else None
+    out = usage.get("output_tokens")
+    reasoning = usage.get("reasoning_output_tokens")
+    total = usage.get("total_tokens", inp + out if None not in (inp, out) else None)
 
     session_id = meta.get("session_id") or meta.get("id") or path.stem
     completed = (execution_events or {}).get(session_id)
     actual_tools = completed if completed is not None else tool_calls
     atlas_calls = sum(v for k, v in actual_tools.items() if k.startswith(("codeatlas/", "mcp__codeatlas__")))
-    total_tools = sum(tool_calls.values())
+    total_tools = sum(actual_tools.values())
 
     duration_s = None
     if first_ts and last_ts:
@@ -130,7 +130,7 @@ def parse_session(path: Path, execution_events: dict | None = None) -> dict | No
         "tools": dict(tool_calls),
         "completed_tools": dict(completed) if completed is not None else None,
         "estimated_nested_calls": dict(estimated_nested) if completed is None else None,
-        "model_requests": len(usage_snapshots),
+        "model_requests": len(usage_snapshots) if usage_snapshots else None,
         "input_tokens": inp,
         "cached_input_tokens": cached,
         "uncached_input_tokens": uncached,
@@ -199,15 +199,18 @@ def main() -> int:
         return 0
 
     print(f"Found {len(parsed)} recent Codex session(s):\n")
+    def number(value):
+        return "no data" if value is None else f"{value:,}"
+
     for idx, s in enumerate(parsed, 1):
         mode = "WITH CodeAtlas" if s["uses_codeatlas"] else "WITHOUT CodeAtlas"
         print(f"[{idx}] {mode} | {s['started_at']} | cwd={s['cwd']}")
         print(
-            f"    Total: {s['total_tokens']:,} tok | Uncached In: {s['uncached_input_tokens']:,} | "
-            f"Cached In: {s['cached_input_tokens']:,} | Out: {s['output_tokens']:,} (Reason: {s['reasoning_tokens']:,})"
+            f"    Total: {number(s['total_tokens'])} tok | Uncached In: {number(s['uncached_input_tokens'])} | "
+            f"Cached In: {number(s['cached_input_tokens'])} | Out: {number(s['output_tokens'])} (Reason: {number(s['reasoning_tokens'])})"
         )
         print(
-            f"    Requests: {s['model_requests']} | Top-level tool calls: {s['total_tool_calls']} | "
+            f"    Requests: {number(s['model_requests'])} | Tool calls: {s['total_tool_calls']} | "
             f"Time: {s['duration_s']}s"
         )
         print(f"    Top-level calls: {s['tools']}")
@@ -215,18 +218,7 @@ def main() -> int:
             print(f"    Completed tool events: {s['completed_tools']}\n")
         elif s["estimated_nested_calls"]:
             print(f"    Estimated nested calls (script text): {s['estimated_nested_calls']}\n")
-
-    # If there is at least one WITH and one WITHOUT session in the shown list, print direct comparison!
-    with_atlas = next((x for x in parsed if x["uses_codeatlas"]), None)
-    without_atlas = next((x for x in parsed if not x["uses_codeatlas"]), None)
-    if with_atlas and without_atlas:
-        tot_save = (1.0 - with_atlas["total_tokens"] / max(1, without_atlas["total_tokens"])) * 100.0
-        print("=== DIRECT A/B COMPARISON (Latest With vs Latest Without) ===")
-        print(f"  Total Tokens Savings:         {tot_save:+.1f}% ({without_atlas['total_tokens']:,} -> {with_atlas['total_tokens']:,})")
-        print(
-            f"  Uncached Fresh Input:         {without_atlas['uncached_input_tokens']:,} -> {with_atlas['uncached_input_tokens']:,}"
-        )
-        print(f"  Top-level Tool Calls:         {without_atlas['total_tool_calls']} -> {with_atlas['total_tool_calls']}")
+    print("These sessions are unpaired. Use session_report.py for the controlled experiment.")
     return 0
 
 

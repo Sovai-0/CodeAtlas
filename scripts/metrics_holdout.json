@@ -1,0 +1,22 @@
+[
+  {
+    "query": "inspect_client_config",
+    "expected_paths": ["crates/core/src/setup.rs"],
+    "expected_symbols": ["inspect_client_config"]
+  },
+  {
+    "query": "check_mcp_server mcp_check serve",
+    "expected_paths": ["apps/desktop/src/main.rs", "apps/desktop/src/mcp_check.rs"],
+    "expected_symbols": ["check_mcp_server", "check"]
+  },
+  {
+    "query": "persist_recents remove_from_list",
+    "expected_paths": ["apps/desktop/src/main.rs"],
+    "expected_symbols": ["persist_recents", "remove_from_list"]
+  },
+  {
+    "query": "memory restore interrupted sync",
+    "expected_paths": ["crates/core/src/memory/backup.rs", "crates/core/src/memory.rs"],
+    "expected_symbols": ["restore", "sync_locked"]
+  }
+]

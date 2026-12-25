@@ -15,7 +15,7 @@
 
 **English** · [**Русский (README.ru.md)**](README.ru.md)
 
-Give **OpenCode, Claude Code, OpenAI Codex, Antigravity, Cursor, Windsurf, and VS Code** instant structural understanding of your codebase on turn 1 — with **zero cloud calls, zero API keys, and up to 57% fewer exploratory shell turns**.
+CodeAtlas provides local structural context for **OpenCode, Claude Code, OpenAI Codex, Antigravity, Cursor, Windsurf and VS Code**. Indexing and retrieval work offline without API keys.
 
 <br />
 
@@ -38,14 +38,11 @@ Modern coding agents re-send the entire conversation history (30,000–150,000+ 
 
 ### Measured Impact
 
-| Benchmark Suite | Without CodeAtlas (`rg` + file reads) | With CodeAtlas (`L2` ACF) | Delta |
-| --- | --- | --- | --- |
-| **Live Headless Agent Runs** (zero-filename symptom tasks, 18 live chats up to 1,190 files) | 4–7 exploratory shell commands, 26.8 KB raw stdout | **2–3 targeted reads**, 14.8 KB stdout | **−40% to −57% shell commands**, **−45% raw stdout** |
-| **1,247-File Next.js + TS + Prisma Monolith** (6 tasks, `o200k_base` BPE) | 0 / 15 cross-lingual path recall · 8,895 BPE tokens | **15 / 15 (100%) recall** · 6,987 BPE tokens | **−21.5% vs `rg`**, **−70.4% vs raw JSON snippets** |
-| **61-File C++ + TS + Python Client** (`o200k_base` BPE) | 0 / 5 symptom recall · 5,371 BPE tokens | **4 / 5 (80%) recall** · 2,799 BPE tokens | **−47.9% retrieval BPE tokens** |
-| **Session Repeat / Incremental Edit (`atlas_delta`)** | Re-reads full files (2,000–8,000 tokens) | AST symbol diff (`repeat=1` / `atlas_delta`) | **~35–120 BPE tokens (−93%)** |
+[Historical CodeAtlas 0.4.3 results](VERIFICATION.md#historical-shell): 40–57% fewer exploratory shell commands in 18 Codex runs on three repositories. Reported shell stdout fell from 26.8 KB to 14.8 KB (about 45%). These figures cover shell activity only.
 
-*(Full methodology and reproducible harnesses in [`VERIFICATION.md`](VERIFICATION.md), [`scripts/agent_bench.py`](scripts/agent_bench.py), and [`scripts/live_codex_ab.py`](scripts/live_codex_ab.py).)*
+[CodeAtlas 0.5.0 results](VERIFICATION.md#paired-results) include all 12 Codex runs on one public repository. Both arms passed five of six checks. Of the five successful pairs, two used fewer total tokens with CodeAtlas and three used more. No price data was available.
+
+[Retrieval benchmark](VERIFICATION.md#retrieval-baseline) · [Run the experiments](VERIFICATION.md#reproduce-metrics)
 
 ---
 

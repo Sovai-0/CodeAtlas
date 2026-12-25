@@ -11,6 +11,9 @@ into isolated temporary directories so original working trees are NEVER modified
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
+import zipfile
 import json
 import os
 import shutil
@@ -99,6 +102,8 @@ def run_cli(binary: Path, root: Path, *args: str, fmt: str = "json") -> tuple[st
     proc = subprocess.run(
         [str(binary), "--project", str(root), "--format", fmt, *args],
         capture_output=True,
+        env=dict(os.environ, CODEATLAS_SKIP_REGISTRY="1", CODEATLAS_HOME_DIR=str(root.parent / "home"),
+                 CODEATLAS_CONFIG_DIR=str(root.parent / "config")),
         text=True,
         encoding="utf-8",
         check=True,
@@ -216,18 +221,29 @@ def main() -> int:
         help="Additional repository path (or name=path) to benchmark alongside CodeAtlas",
     )
     parser.add_argument("--cases", type=Path, default=None, help="Optional JSON benchmark cases file for --repo")
+    parser.add_argument("--rev", help="Benchmark an isolated git archive of this CodeAtlas commit")
+    parser.add_argument("--suite", type=Path, help="Frozen JSON cases for the CodeAtlas snapshot")
     parser.add_argument("--out", type=Path, default=None, help="Optional JSON output path")
     args = parser.parse_args()
 
     binary = args.binary.resolve(strict=True)
     repo_root = Path(__file__).resolve().parent.parent
+    revision = None
+    if args.rev:
+        revision = subprocess.check_output(["git", "-C", repo_root, "rev-parse", "--verify",
+                                            "--end-of-options", args.rev + "^{commit}"], text=True).strip()
+        archive = subprocess.check_output(["git", "-C", repo_root, "archive", "--format=zip", revision])
+        snapshot = tempfile.TemporaryDirectory(prefix="atlas-pinned-")
+        repo_root = Path(snapshot.name)
+        with zipfile.ZipFile(io.BytesIO(archive)) as files:
+            files.extractall(repo_root)
 
     custom_cases = None
     if args.cases:
         custom_cases = json.loads(args.cases.read_text(encoding="utf-8"))
 
     targets: list[tuple[str, Path, list[dict] | None]] = [
-        ("CodeAtlas", repo_root, CODEATLAS_CASES),
+        ("CodeAtlas", repo_root, json.loads(args.suite.read_text(encoding="utf8")) if args.suite else CODEATLAS_CASES),
     ]
     for entry in args.repo:
         if "=" in entry:
@@ -255,14 +271,20 @@ def main() -> int:
         )
         if rep["benchmark"]:
             s = rep["benchmark"]["summary"]
+            pct = s["retrieval_token_savings_pct"]
+            delta = ("N/A" if pct is None else "unchanged" if pct == 0
+                     else f"{abs(pct)}% {'saved' if pct > 0 else 'extra'}")
             print(
                 f"  -> Recall: CodeAtlas {s['atlas_path_recall']} ({s['total_atlas_bpe_tokens']} BPE tok) "
                 f"vs rg {s['rg_path_recall']} ({s['total_rg_bpe_tokens']} BPE tok) "
-                f"| Savings: {s['retrieval_token_savings_pct']}%",
+                f"| Retrieval: {delta}",
                 flush=True,
             )
 
-    summary_doc = {"generated_at": int(time.time()), "repos": reports}
+    summary_doc = {"generated_at": int(time.time()), "codeatlas_revision": revision,
+                   "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "repos": reports}
+    if args.rev:
+        snapshot.cleanup()
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(summary_doc, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -87,7 +87,7 @@ def snapshot(args, case: str, run: str, core: str | None, guide: str | None, env
     base = MARKER.sub("", guides.read_text(encoding="utf-8")) if guides.is_file() else ""
     if core:
         subprocess.run(
-            [str(args.new), "--project", str(root), "install-guide", "--confirm", "agents"],
+            [str(args.old if core == "old" and args.old else args.new), "--project", str(root), "install-guide", "--confirm", "agents"],
             env=env,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -187,6 +187,8 @@ def report(log: Path, sessions: Path) -> dict:
 
 def model_env(args) -> dict[str, str]:
     env = os.environ.copy()
+    env.update(CODEATLAS_SKIP_REGISTRY="1", CODEATLAS_HOME_DIR=str(args.work / "home"),
+               CODEATLAS_CONFIG_DIR=str(args.work / "config"))
     if args.model_dir:
         env["CODEATLAS_MODEL_DIR"] = str(args.model_dir)
     return env
@@ -434,6 +436,7 @@ def main() -> int:
         return 0
     if not args.codex:
         parser.error("Live runs require Codex CLI on PATH (or pass --codex).")
+    args.rev = git(REPO, "rev-parse", "--verify", args.rev + "^{commit}").decode().strip()
     args.new = args.new.resolve()
     if args.old:
         args.old = args.old.resolve()

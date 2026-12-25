@@ -27,6 +27,11 @@ window.__TAURI_INTERNALS__ = {
     if (cmd === "recent_projects") return [{name: "Sample", root: "sample"}];
     if (cmd === "open_project") return args.root;
     if (cmd === "project_status") return {phase: "idle"};
+    if (cmd === "project_changes") return [];
+    if (cmd === "project_metrics") return {
+      latest:null, estimated_full_source_tokens:100, memory_entries:0,
+      benchmark:window.sample, agent_benchmark:window.live
+    };
     if (cmd === "memory_status") return {status:"outside_git", decisions_ignored:null};
     if (cmd === "plugin:dialog|open") return args.options.directory ? "private" : "backup.json";
     if (cmd === "export_memory") return {count:2,path:"private/copy.json"};
@@ -210,6 +215,26 @@ def check(page):
     review.get_by_role("button", name="Choose folder and replace all memory").click()
     expect(review).to_have_count(0)
     assert page.evaluate("restored.choices.exact")
+    metrics = page.locator(".tabs").get_by_text("metrics", exact=True)
+    metrics.click()
+    panel = page.locator(".panel")
+    expect(panel).to_contain_text("No retrieval data")
+    for base, actual, label in [(1000,800,"Saved · 200"), (1000,1000,"No change · 0"),
+                                (1000,1200,"Extra spent · 200"), (0,1200,"(N/A)")]:
+        page.locator(".tabs").get_by_text("changes", exact=True).click()
+        page.evaluate("""([base,actual]) => {
+          window.sample = { max_tokens: 1500, cases: [], version:"0.5.0", generated_at:10,
+            summary:{total_atlas_bpe_tokens:actual,total_rg_bpe_tokens:base} };
+          window.live = { format:"paired-v1", generated_at:10, revision:"sample", suite:"example",
+            runs:[{task:"sample task", arm:"control", input_tokens:0, success:false}] };
+        }""", [base,actual])
+        metrics.click()
+        expect(panel).to_contain_text(label)
+        expect(panel).to_contain_text("sample task")
+        expect(panel).not_to_contain_text("NaN")
+        expect(panel).not_to_contain_text("Infinity")
+        if actual > base:
+            expect(panel.locator(".rem")).to_contain_text("Extra spent")
 
 
 def main():
