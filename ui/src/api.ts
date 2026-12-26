@@ -1,3 +1,4 @@
+import { locale, tr } from "./i18n";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type * as T from "./types";
@@ -35,8 +36,8 @@ export const api = {
     invoke<T.ModeView>("memory_mode", { project, target, files, apply }),
   projectMemory: (project: string, edit?: [string, T.MemoryChange]) =>
     invoke<T.MemoryView>("project_memory", { project, edit: edit ?? null }),
-  backupFolder: () => open({ directory: true, multiple: false, title: "Choose a private backup folder outside the project" }),
-  backupFile: () => open({ multiple: false, title: "Preview memory backup", filters: [{ name: "CodeAtlas memory", extensions: ["json"] }] }),
+  backupFolder: () => open({ directory: true, multiple: false, title: tr("Choose a private backup folder outside the project") }),
+  backupFile: () => open({ multiple: false, title: tr("Preview memory backup"), filters: [{ name: tr("CodeAtlas memory"), extensions: ["json"] }] }),
   exportMemory: (folder: string) => invoke<{ path: string; count: number }>("export_memory", { folder }),
   previewMemory: (file: string) => invoke<T.MemoryPreview>("preview_memory", { file }),
   restoreMemory: (file: string, folder: string, token: string, replace: string[], exact: boolean) =>
@@ -54,11 +55,14 @@ export const api = {
   changes: (limit = 20) => invoke<T.ChangeEntry[]>("project_changes", { limit }),
   metrics: () => invoke<T.Metrics>("project_metrics"),
   pickRoots: async (): Promise<string[]> => {
-    const r = await open({ directory: true, multiple: true, title: "Select one or more repository folders" });
+    const r = await open({ directory: true, multiple: true, title: tr("Select one or more repository folders") });
     if (Array.isArray(r)) return r.filter((item): item is string => typeof item === "string");
     return typeof r === "string" ? [r] : [];
   },
 };
 
-export const errMsg = (e: unknown): string =>
-  typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+export const errMsg = (e: unknown): string => {
+  const raw = typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e) ?? String(e);
+  const label = tr(raw);
+  return locale === "ru" && label === raw && !/[а-яё]/i.test(raw) ? tr("Operation failed") + " · " + raw : label;
+};

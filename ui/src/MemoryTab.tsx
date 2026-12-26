@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type { MemoryChange, MemoryDraft, MemoryLocation, MemoryRow, MemoryView } from "./types";
@@ -5,13 +6,13 @@ import type { MemoryChange, MemoryDraft, MemoryLocation, MemoryRow, MemoryView }
 const kinds: Record<string,string> = {
   decision: "Decision", solved_bug: "Solved bug", known_issue: "Known issue", convention: "Convention",
 };
-const date = (s?: number) => s ? new Date(s * 1000).toLocaleString() : "Unknown";
-const author = (r: MemoryRow) => r.agent?.trim() || "Unknown";
+const date = (s?: number) => s ? new Date(s * 1000).toLocaleString(locale) : tr("Unknown");
+const author = (r: MemoryRow) => r.agent?.trim() || tr("Unknown");
 const lines = (s: string) => s.split("\n").map(v => v.trim()).filter(Boolean);
 
 function Version({ row }: { row: MemoryRow }) {
   return <section>
-    <b>{row.title} · {row.status}</b>
+    <b>{row.title} · {tr(row.status)}</b>
     <p>{row.summary}</p><p>{row.details}</p>
     <p>{row.tags.join(" · ")}</p>
     {row.anchors.map((a,i) => <p key={i}>{a.target}</p>)}
@@ -36,7 +37,7 @@ function Editor({ selected, submit, close }: {
   const current = conflict?.rows.find(r => r.key === row?.key);
   const editing = action === "create" || action === "edit";
   const deleting = action === "delete";
-  const title = {create:"New memory",edit:"Edit memory",archive:"Archive entry",restore:"Restore entry",delete:"Delete permanently"}[action];
+  const title = {create:tr("New memory"),edit:tr("Edit memory"),archive:tr("Archive entry"),restore:tr("Restore entry"),delete:tr("Delete permanently")}[action];
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -66,34 +67,34 @@ function Editor({ selected, submit, close }: {
     <h3 id="memory-title">{title}</h3>
     <form className="modal-body" id="memory-edit" onSubmit={e => {e.preventDefault(); void save(e.currentTarget);}}>
       {conflict && <div role="alert">
-        <p className="memory-review">Project memory changed. Nothing was overwritten. Review before continuing.</p>
-        {row && <><h4>Current version</h4>{current ? <Version row={current}/> :
-          <p>Entry removed or moved. Close to see the refreshed list.</p>}</>}
-        <h4>{editing ? "Your draft" : "Original version"}</h4>
+        <p className="memory-review">{tr("Project memory changed. Nothing was overwritten. Review before continuing.")}</p>
+        {row && <><h4>{tr("Current version")}</h4>{current ? <Version row={current}/> :
+          <p>{tr("Entry removed or moved. Close to see the refreshed list.")}</p>}</>}
+        <h4>{editing ? tr("Your draft") : tr("Original version")}</h4>
       </div>}
       {editing ? <>
-        <label>Type<select disabled={!!row || busy} value={kind} onChange={e => setKind(e.target.value)}>
-          {Object.entries(kinds).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+        <label>{tr("Type")}<select disabled={!!row || busy} value={kind} onChange={e => setKind(e.target.value)}>
+          {Object.entries(kinds).map(([k,v]) => <option key={k} value={k}>{tr(v)}</option>)}
         </select></label>
         <label style={kind==="convention" ? {display:"none"} : undefined}>
-          Title<input name="title" required={kind!=="convention"} defaultValue={row?.title} readOnly={busy}/></label>
-        <label>{kind==="convention" ? "Rule" : "Summary"}<textarea name="summary" required rows={3} defaultValue={row?.summary} readOnly={busy}/></label>
+          {tr("Title")}<input name="title" required={kind!=="convention"} defaultValue={row?.title} readOnly={busy}/></label>
+        <label>{kind==="convention" ? tr("Rule") : tr("Summary")}<textarea name="summary" required rows={3} defaultValue={row?.summary} readOnly={busy}/></label>
         <div hidden={kind==="convention"}>
-          <label>Details<textarea name="details" rows={3} defaultValue={row?.details} readOnly={busy}/></label>
-          <label>Tags · one per line<textarea name="tags" rows={2} defaultValue={row?.tags.join("\n")} readOnly={busy}/></label>
-          <label>Anchors · one symbol, node ID or file per line<textarea name="anchors" rows={3}
+          <label>{tr("Details")}<textarea name="details" rows={3} defaultValue={row?.details} readOnly={busy}/></label>
+          <label>{tr("Tags · one per line")}<textarea name="tags" rows={2} defaultValue={row?.tags.join("\n")} readOnly={busy}/></label>
+          <label>{tr("Anchors · one symbol, node ID or file per line")}<textarea name="anchors" rows={3}
             defaultValue={row?.anchors.map(a => a.target).join("\n")} readOnly={busy}/></label>
-          {row && <label style={{display:"block"}}><input type="checkbox" name="refresh" disabled={busy}/> Accept current indexed versions of all anchors</label>}
+          {row && <label style={{display:"block"}}><input type="checkbox" name="refresh" disabled={busy}/> {tr("Accept current indexed versions of all anchors")}</label>}
         </div>
       </> : row && <Version row={row}/>}
-      {deleting && <p className="memory-review">This removes the archived record from project memory. Only a prior backup can recover it.</p>}
+      {deleting && <p className="memory-review">{tr("This removes the archived record from project memory. Only a prior backup can recover it.")}</p>}
     </form>
     {error && <p role="alert" className="setup-error">{error}</p>}
     <footer className="memory-actions">
-      <button disabled={busy} onClick={close}>Cancel</button>
+      <button disabled={busy} onClick={close}>{tr("Cancel")}</button>
       <button className={deleting ? "danger" : "primary"} form="memory-edit"
         disabled={busy || (!!conflict && !!row && (!current || !editing))}>
-        {busy ? "Saving…" : editing ? conflict ? "Save reviewed draft" : "Save" : title}
+        {busy ? tr("Saving…") : editing ? conflict ? tr("Save reviewed draft") : tr("Save") : title}
       </button>
     </footer>
   </dialog>;
@@ -139,45 +140,45 @@ export function MemoryTab({project,revision,restored,onSource}:{
   }
   return <>
     <div className="toolbar memory-tools">
-      <input className="grow" type="search" aria-label="Search memory" placeholder="Search notes, tags or anchors" value={query} onChange={e=>setQuery(e.target.value)}/>
-      <button onClick={()=>reload(n=>n+1)}>Refresh</button>
-      <button className="primary" disabled={!view || !!error} onClick={()=>open("create")}>New memory</button>
-      <select aria-label="Type" value={kind} onChange={e=>setKind(e.target.value)}>
-        <option value="">All types</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+      <input className="grow" type="search" aria-label={tr("Search memory")} placeholder={tr("Search notes, tags or anchors")} value={query} onChange={e=>setQuery(e.target.value)}/>
+      <button onClick={()=>reload(n=>n+1)}>{tr("Refresh")}</button>
+      <button className="primary" disabled={!view || !!error} onClick={()=>open("create")}>{tr("New memory")}</button>
+      <select aria-label={tr("Type")} value={kind} onChange={e=>setKind(e.target.value)}>
+        <option value="">{tr("All types")}</option>{Object.entries(kinds).map(([k,v])=><option key={k} value={k}>{tr(v)}</option>)}
       </select>
-      <select aria-label="Author" value={agent} onChange={e=>setAgent(e.target.value)}>
-        <option value="">All authors</option>{Array.from(new Set(rows.map(author))).map(a=><option key={a}>{a}</option>)}
+      <select aria-label={tr("Author")} value={agent} onChange={e=>setAgent(e.target.value)}>
+        <option value="">{tr("All authors")}</option>{Array.from(new Set(rows.map(author))).map(a=><option key={a}>{a}</option>)}
       </select>
-      <select aria-label="Status" value={status} onChange={e=>setStatus(e.target.value)}>
-        <option value="active">Active</option><option value="archived">Archive</option><option value="">All statuses</option>
+      <select aria-label={tr("Status")} value={status} onChange={e=>setStatus(e.target.value)}>
+        <option value="active">{tr("Active")}</option><option value="archived">{tr("Archive")}</option><option value="">{tr("All statuses")}</option>
       </select>
-      <label><input type="checkbox" checked={stale} onChange={e=>setStale(e.target.checked)}/>Stale anchors</label>
+      <label><input type="checkbox" checked={stale} onChange={e=>setStale(e.target.checked)}/>{tr("Stale anchors")}</label>
     </div>
     <div className="scroll pad memory-list">
-      {error ? <p className="setup-error" role="alert">{error}</p> : !view ? <p>Loading…</p> : <>
-        {!view.indexed && <p>Index the project to verify anchors and open source.</p>}
-        <p className="muted">{visible.length} of {rows.length} records · Export or import under Project memory in the sidebar.</p>
+      {error ? <p className="setup-error" role="alert">{error}</p> : !view ? <p>{tr("Loading…")}</p> : <>
+        {!view.indexed && <p>{tr("Index the project to verify anchors and open source.")}</p>}
+        <p className="muted">{visible.length} {tr("of")} {rows.length} {tr("records · Export or import under Project memory in the sidebar.")}</p>
         {visible.map(r=><article key={r.key}>
-          <div className="memory-kind">{kinds[r.kind]} · {r.status}</div>
+          <div className="memory-kind">{tr(kinds[r.kind])} · {tr(r.status)}</div>
           {r.kind!=="convention" && <h3>{r.title}</h3>}
           <p>{r.summary}</p>
-          {r.details && <details><summary>Details</summary><p>{r.details}</p></details>}
-          <p className="muted">Source · {author(r)} · Created {date(r.created)} · Updated {date(r.updated)}</p>
+          {r.details && <details><summary>{tr("Details")}</summary><p>{r.details}</p></details>}
+          <p className="muted">{tr("Source ·")} {author(r)} {tr("· Created")} {date(r.created)} {tr("· Updated")} {date(r.updated)}</p>
           {r.tags.length>0 && <p>{r.tags.map(t=>"#"+t).join("  ")}</p>}
-          {review.has(r.key) && <p className="memory-review">Review needed · Different decisions share an anchor.</p>}
-          {r.stale.map(reason=><p className="memory-review" key={reason}>{reason.replace("signature_changed:","Signature changed · ").replace("modified:","Code changed · ").replace("missing:","Missing · ")}</p>)}
+          {review.has(r.key) && <p className="memory-review">{tr("Review needed · Different decisions share an anchor.")}</p>}
+          {r.stale.map(reason=><p className="memory-review" key={reason}>{reason.replace("signature_changed:",tr("Signature changed · ")).replace("modified:",tr("Code changed · ")).replace("missing:",tr("Missing · "))}</p>)}
           <div className="memory-actions">{r.anchors.map(({target,location:l},i)=>l ?
             <button key={i} title={target} onClick={()=>onSource(l)}>{l.name} · {l.path}:{l.start_line}</button> : <code key={i}>{target}</code>)}</div>
           <div className="memory-actions">
-            <button onClick={()=>open("edit",r)}>Edit</button>
-            {r.status==="active" ? <button onClick={()=>open("archive",r)}>Archive</button> :
-            <><button onClick={()=>open("restore",r)}>Restore</button><button onClick={()=>open("delete",r)}>Delete…</button></>}
+            <button onClick={()=>open("edit",r)}>{tr("Edit")}</button>
+            {r.status==="active" ? <button onClick={()=>open("archive",r)}>{tr("Archive")}</button> :
+            <><button onClick={()=>open("restore",r)}>{tr("Restore")}</button><button onClick={()=>open("delete",r)}>{tr("Delete…")}</button></>}
           </div>
         </article>)}
-        {!visible.length && <p>{rows.length ? "No matching records." : "No project memory yet."}</p>}
+        {!visible.length && <p>{rows.length ? tr("No matching records.") : tr("No project memory yet.")}</p>}
         {!agent && !stale && status!=="archived" && (!kind || kind==="convention") &&
           [...view.boundaries,...Object.entries(view.patterns).map(([k,v])=>k+" · "+v)]
-            .filter(v=>v.toLowerCase().includes(query.toLowerCase())).map((v,i)=><article key={i}>Project convention · read only<p>{v}</p></article>)}
+            .filter(v=>v.toLowerCase().includes(query.toLowerCase())).map((v,i)=><article key={i}>{tr("Project convention · read only")}<p>{v}</p></article>)}
       </>}
     </div>
     {selection && <Editor selected={selection} close={()=>select(undefined)} submit={async (token,change)=>{

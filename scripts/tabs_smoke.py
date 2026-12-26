@@ -2,14 +2,14 @@
 from playwright.sync_api import expect
 
 
-def check(page, url, bridge):
+def setup(page, bridge):
     page.add_init_script(bridge + """
     const original = window.__TAURI_INTERNALS__.invoke;
     window.revision = 1;
     window.requests = [];
     window.done = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
-      if (cmd === 'recent_projects') return ['first','second'].map(root => ({root, name:root}));
+      if (cmd === 'recent_projects') return window.demo || ['first','second'].map(root => ({root, name:root}));
       if (cmd === 'open_project') return window.project = args.root;
       if (cmd === 'close_project') return;
       if (cmd === 'project_status') return {phase:'ready'};
@@ -42,6 +42,10 @@ def check(page, url, bridge):
       window.copied=value;
     }}});
     """)
+
+
+def check(page, url, bridge):
+    setup(page, bridge)
     page.goto(url)
     page.set_default_timeout(5000)
 
@@ -55,6 +59,7 @@ def check(page, url, bridge):
         field.fill(query)
         field.press("Enter")
 
+    page.locator(".sections").get_by_text("Repositories").click()
     page.get_by_text("Open graph", exact=True).first.click()
     expect(page.get_by_text("No nodes for this view.")).to_be_visible()
     for label, bad, valid in [("Depth", ["", "0", "1.5", "5"], "4"),
@@ -150,7 +155,7 @@ def check(page, url, bridge):
         pane.get_by_text("Retry", exact=True).click()
         expect(pane).to_contain_text("failure-0")
         submit(field, "slow-" + name + "-first")
-    page.get_by_text("← All repos").click()
+    page.locator(".sections").get_by_text("Repositories").click()
     page.get_by_text("Open graph", exact=True).last.click()
     expect(page.locator(".tabs .on")).to_have_text("graph")
     page.wait_for_function("done.includes('slow-context-first') && done.includes('slow-search-first')")

@@ -150,7 +150,7 @@ def check_activity(page):
 
 
 def check(page):
-    opener = page.get_by_role("button", name="Connect Agents & CLI", exact=True)
+    opener = page.get_by_role("button", name="Agents", exact=True)
     dialog = page.get_by_role("dialog", name="Connect MCP Agents & CLI")
     alert = dialog.get_by_role("alert")
     close = dialog.locator("button.x")
@@ -236,7 +236,9 @@ def check(page):
     opener.click()
     expect(button("Check server")).to_be_disabled()
     page.keyboard.press("Escape")
-    page.locator(".recent").click()
+    page.get_by_text("Repositories", exact=True).click()
+    page.get_by_text("Open graph", exact=True).click()
+    page.locator(".tools-toggle").click()
     connect = page.get_by_role("button", name="Connect MCP", exact=True)
     connect.click()
     row = dialog.locator(".mcp-row").first
@@ -279,6 +281,7 @@ def check(page):
     page.keyboard.press("Escape")
 
     page.evaluate("window.removals = []; window.badMemory = true")
+    page.get_by_text("Project actions", exact=True).click()
     page.get_by_text("Manage project data…", exact=True).click()
     cleanup = page.get_by_role("dialog", name="Manage project data")
     cleanup.get_by_text("Delete project data", exact=True).click()
@@ -396,6 +399,7 @@ def check(page):
 
 def main():
     import tabs_smoke
+    import navigation_smoke
     dist = Path(__file__).resolve().parents[1] / "ui" / "dist"
     handler = partial(SimpleHTTPRequestHandler, directory=str(dist))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -405,11 +409,13 @@ def main():
             page = browser.new_page(viewport={"width": 750, "height": 540})
             page.add_init_script(BRIDGE)
             page.goto(f"http://127.0.0.1:{server.server_port}")
+            page.locator(".sections").get_by_text("Activity", exact=True).click()
             check_activity(page)
             check(page)
             print("Connection dialog smoke tests passed.")
             tabs = browser.new_page(locale="en-US")
             tabs_smoke.check(tabs, page.url, BRIDGE)
+            navigation_smoke.check(browser, page.url, BRIDGE)
         finally:
             browser.close()
             server.shutdown()

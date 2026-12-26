@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n";
 import { useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type { MemoryPreview } from "./types";
@@ -17,7 +18,7 @@ export function MemoryBackup({ onRestore, disabled }: { onRestore: () => void; d
         const folder = await api.backupFolder();
         if (!folder) return;
         const result = await api.exportMemory(folder);
-        setMessage(`Verified backup · ${result.count} entries plus conventions · ${result.path}`);
+        setMessage(`${tr("Verified backup")} · ${result.count} ${tr("entries plus conventions")} · ${result.path}`);
       } else {
         const file = await api.backupFile();
         if (file) setPreview({ file, data: await api.previewMemory(file) });
@@ -27,10 +28,10 @@ export function MemoryBackup({ onRestore, disabled }: { onRestore: () => void; d
   }
 
   return <>
-    <p>Backups include archived entries and conventions. Keep the JSON private and outside the project.</p>
-    <button disabled={busy} onClick={() => void choose(true)}>Export memory</button>
-    <button disabled={busy || disabled} onClick={() => void choose(false)}>Import memory</button>
-    {busy && <p role="status">Preparing backup…</p>}
+    <p>{tr("Backups include archived entries and conventions. Keep the JSON private and outside the project.")}</p>
+    <button disabled={busy} onClick={() => void choose(true)}>{tr("Export memory")}</button>
+    <button disabled={busy || disabled} onClick={() => void choose(false)}>{tr("Import memory")}</button>
+    {busy && <p role="status">{tr("Preparing backup…")}</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="setup-error">{error}</p>}
     {preview && <RestoreDialog {...preview} onClose={result => {
@@ -63,9 +64,9 @@ function RestoreDialog({ file, data, onClose }: {
       const folder = await api.backupFolder();
       if (!folder) return;
       const result = await api.restoreMemory(file, folder, data.token, replace, exact);
-      if (!result.changed) return onClose("No changes.");
-      const note = result.indexed ? "Memory index updated." : "Build the project index to enable indexed search.";
-      onClose(`Restored · ${result.count} entries. ${note} Safety copy · ${result.safety} ${result.warning ?? ""}`);
+      if (!result.changed) return onClose(tr("No changes."));
+      const note = result.indexed ? tr("Memory index updated.") : tr("Build the project index to enable indexed search.");
+      onClose(`${tr("Restored")} · ${result.count} ${tr("entries")}. ${note} ${tr("Safety copy")} · ${result.safety} ${result.warning ?? ""}`);
     } catch (e) { setError(errMsg(e)); }
     finally { setSaving(false); }
   }
@@ -74,49 +75,49 @@ function RestoreDialog({ file, data, onClose }: {
     onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}>
     <div className="modal-head">
       <div>
-        <h3 id="restore-title">Review memory backup</h3>
-        <span>{new Date(data.created_at * 1000).toLocaleString()} · {data.count} entries · Format 1</span>
-        <div>Conventions are compared as one group. Import only trusted backups.</div>
+        <h3 id="restore-title">{tr("Review memory backup")}</h3>
+        <span>{new Date(data.created_at * 1000).toLocaleString(locale)} · {data.count} {tr("entries · Format 1")}</span>
+        <div>{tr("Conventions are compared as one group. Import only trusted backups.")}</div>
         <code>{file}</code>
       </div>
-      <button disabled={saving} onClick={() => onClose()}>Cancel</button>
+      <button disabled={saving} onClick={() => onClose()}>{tr("Cancel")}</button>
     </div>
     <div className="modal-body">
-      {data.pending && <p role="alert">An earlier restore was interrupted. Review the files and restore again to refresh the index.</p>}
+      {data.pending && <p role="alert">{tr("An earlier restore was interrupted. Review the files and restore again to refresh the index.")}</p>}
       {data.invalid.length > 0 && <div role="alert" className="setup-error">
-        <b>Invalid backup · Import blocked</b>
+        <b>{tr("Invalid backup · Import blocked")}</b>
         {data.invalid.map((issue, i) => <p key={i}>{issue}</p>)}
       </div>}
-      {([["New", data.new], ["Matching", data.matching], ["Local only", data.local_only]] as const).map(([title, ids]) =>
+      {([[tr("New"), data.new], [tr("Matching"), data.matching], [tr("Local only"), data.local_only]] as const).map(([title, ids]) =>
         <details key={title}>
           <summary>{title} · {ids.length}</summary>
           {ids.map(id => <code key={id}>{id}</code>)}
         </details>)}
-      <h4>Conflicts · {data.conflicts.length}</h4>
+      <h4>{tr("Conflicts ·")} {data.conflicts.length}</h4>
       {data.conflicts.map(({ id, current, incoming }) => <section key={id} className="setup-section">
         <b>{id}</b>
-        <details><summary>Compare current and incoming</summary>
-          <b>Current</b><code>{JSON.stringify(current, null, 2)}</code>
-          <b>Incoming</b><code>{JSON.stringify(incoming, null, 2)}</code>
+        <details><summary>{tr("Compare current and incoming")}</summary>
+          <b>{tr("Current")}</b><code>{JSON.stringify(current, null, 2)}</code>
+          <b>{tr("Incoming")}</b><code>{JSON.stringify(incoming, null, 2)}</code>
         </details>
-        <select aria-label={`Resolve ${id}`} disabled={exact || saving}
+        <select aria-label={`${tr("Resolve")} ${id}`} disabled={exact || saving}
           value={exact || replace.includes(id) ? "incoming" : "current"}
           onChange={event => setReplace(event.target.value === "incoming"
             ? [...replace, id] : replace.filter(value => value !== id))}>
-          <option value="current">Keep current</option>
-          <option value="incoming">Use incoming</option>
+          <option value="current">{tr("Keep current")}</option>
+          <option value="incoming">{tr("Use incoming")}</option>
         </select>
       </section>)}
       {!!data.local_only.length && <label>
         <input type="checkbox" disabled={saving} checked={exact} onChange={e => setExact(e.target.checked)} />
-        Exact recovery · Remove all {data.local_only.length} local-only items and use every incoming version.
+        {tr("Exact recovery · Remove all")} {data.local_only.length} {tr("local-only items and use every incoming version.")}
       </label>}
     </div>
-    <p>Choose a private folder for the safety copy. Restore starts after you select the folder.</p>
+    <p>{tr("Choose a private folder for the safety copy. Restore starts after you select the folder.")}</p>
     {error && <div className="setup-error" role="alert">{error}</div>}
     <button className="primary" disabled={saving || !!data.invalid.length || (!data.pending && !exact && !data.new.length && !replace.length)}
       onClick={() => void apply()}>
-      {saving ? "Preparing restore…" : exact ? "Choose folder and replace all memory" : "Choose folder and restore"}
+      {saving ? tr("Preparing restore…") : exact ? tr("Choose folder and replace all memory") : tr("Choose folder and restore")}
     </button>
   </dialog>;
 }

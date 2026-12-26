@@ -1,3 +1,4 @@
+import { tr } from "./i18n";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type { CleanupPreview, CleanupResult } from "./types";
@@ -22,9 +23,9 @@ export function CleanupDialog({project, close}: {project:string; close:(result?:
     let active = true;
     api.previewCleanup(project, full).then(p => {
       if (!active) return;
-      if (full && !p.counts) throw new Error("Missing memory counts");
+      if (full && !p.counts) throw new Error(tr("Missing memory counts"));
       setPreview(p);
-    }).catch(e => { if (active) setError("Could not verify contents. "+errMsg(e)); });
+    }).catch(e => { if (active) setError(tr("Could not verify contents. ")+errMsg(e)); });
     return () => { active = false; };
   }, [project,full,retry]);
   function review(mode:boolean) {
@@ -50,40 +51,40 @@ export function CleanupDialog({project, close}: {project:string; close:(result?:
   const counts = preview?.counts;
   return <dialog ref={dialog} className="modal-card cleanup" aria-labelledby="cleanup-title"
     onCancel={e=>{e.preventDefault(); if (!running.current) close();}}>
-    <div className="modal-head"><h3 id="cleanup-title">Manage project data</h3></div>
+    <div className="modal-head"><h3 id="cleanup-title">{tr("Manage project data")}</h3></div>
     <div className="modal-body">
       <div className="cleanup-modes">
-        <button disabled={busy} aria-pressed={!full} onClick={()=>review(false)}>Clear index only</button>
-        <button disabled={busy} aria-pressed={full} onClick={()=>review(true)}>Delete project data</button>
+        <button disabled={busy} aria-pressed={!full} onClick={()=>review(false)}>{tr("Clear index only")}</button>
+        <button disabled={busy} aria-pressed={full} onClick={()=>review(true)}>{tr("Delete project data")}</button>
       </div>
       <code>{preview?.path ?? project}</code>
-      <p>{full ? "Permanently remove the listed CodeAtlas files, including memory, settings and history."
-        : "Remove the SQLite index and its journals. Keep memory, settings, reports and history."}
-        {" "}Watching stops until reindexing. Source files, Git rules, lock files and unlisted files stay in place.</p>
+      <p>{full ? tr("Permanently remove the listed CodeAtlas files, including memory, settings and history.")
+        : tr("Remove the SQLite index and its journals. Keep memory, settings, reports and history.")}
+        {" "}{tr("Watching stops until reindexing. Source files, Git rules, lock files and unlisted files stay in place.")}</p>
       {error ? <div className="setup-error" role="alert">{error}
-        <p><button disabled={busy} onClick={()=>review(full)}>Review again</button></p></div> :
-        !preview ? <p role="status">Checking contents…</p> : <>
+        <p><button disabled={busy} onClick={()=>review(full)}>{tr("Review again")}</button></p></div> :
+        !preview ? <p role="status">{tr("Checking contents…")}</p> : <>
           {counts && <div className="cleanup-counts">
-            <span>Decisions <b>{counts.decisions}</b></span><span>Solved bugs <b>{counts.solved}</b></span>
-            <span>Known issues <b>{counts.issues}</b></span><span>Conventions <b>{counts.conventions}</b></span>
-            <span>Archived <b>{counts.archived}</b></span>
+            <span>{tr("Decisions")} <b>{counts.decisions}</b></span><span>{tr("Solved bugs")} <b>{counts.solved}</b></span>
+            <span>{tr("Known issues")} <b>{counts.issues}</b></span><span>{tr("Conventions")} <b>{counts.conventions}</b></span>
+            <span>{tr("Archived")} <b>{counts.archived}</b></span>
           </div>}
-          {preview.files.length===0 ? <p>Nothing to remove.</p> : <>
-            <details><summary>Files to remove ({preview.files.length})</summary>
+          {preview.files.length===0 ? <p>{tr("Nothing to remove.")}</p> : <>
+            <details><summary>{tr("Files to remove (")}{preview.files.length})</summary>
               {preview.files.map(name=><code key={name}>{name}</code>)}</details>
             {full && <>
-              <p>Choose a private folder outside the project. A verified, unencrypted backup of memory and conventions is required. Settings, reports and history are excluded.</p>
-              <button disabled={busy} onClick={()=>void run(true)}>Choose backup folder…</button>
+              <p>{tr("Choose a private folder outside the project. A verified, unencrypted backup of memory and conventions is required. Settings, reports and history are excluded.")}</p>
+              <button disabled={busy} onClick={()=>void run(true)}>{tr("Choose backup folder…")}</button>
               {folder && <code>{folder}</code>}
-              <label>Type DELETE to confirm <input disabled={busy} autoComplete="off" value={confirmation}
+              <label>{tr("Type DELETE to confirm")} <input disabled={busy} autoComplete="off" value={confirmation}
                 onChange={e=>setConfirmation(e.target.value)}/></label>
             </>}
-            <label><input type="checkbox" checked={forget} disabled={busy} onChange={e=>setForget(e.target.checked)}/> Also remove from list after cleanup</label>
+            <label><input type="checkbox" checked={forget} disabled={busy} onChange={e=>setForget(e.target.checked)}/> {tr("Also remove from list after cleanup")}</label>
           </>}
         </>}
     </div>
-    <footer><button disabled={busy} onClick={()=>close()}>Cancel</button>
+    <footer><button disabled={busy} onClick={()=>close()}>{tr("Cancel")}</button>
       <button className={full?"danger":"primary"} disabled={busy || !ready} onClick={()=>void run(false)}>
-        {busy ? "Working…" : full ? "Back up and delete" : "Clear index"}</button></footer>
+        {busy ? tr("Working…") : full ? tr("Back up and delete") : tr("Clear index")}</button></footer>
   </dialog>;
 }

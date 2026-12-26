@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n";
 import { useEffect, useState } from "react";
 import { api, errMsg } from "./api";
 
@@ -23,10 +24,10 @@ export function VectorSetting({ project, busy }: { project: string; busy: boolea
       <input type="checkbox" checked={mode?.stable ?? false}
         disabled={pending || busy || !mode?.semantic}
         onChange={e => void change(e.target.checked)} />
-      Stable symbol vectors
+      {tr("Stable symbol vectors")}
     </label>
-    <p className="muted">{mode && !mode.semantic ? "Requires semantic search." :
-      "Changing this setting rebuilds symbol vectors once. Ranking and token use may change."}</p>
+    <p className="muted">{mode && !mode.semantic ? tr("Requires semantic search.") :
+      tr("Changing this setting rebuilds symbol vectors once. Ranking and token use may change.")}</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -48,11 +49,11 @@ export function FirstRun({ root, indexed, responding }: Props) {
           e.operation.startsWith("atlas_") && !e.error && e.client && e.client !== "CodeAtlas")
           .sort((a, b) => b.time - a.time)[0];
         setCall(!!event);
-        setActivity(!log.enabled ? "Recording off. Enable logging in MCP activity on All repos before testing." :
-          event ? [event.client, event.operation, new Date(event.time).toLocaleString()].join(" · ") :
-          "No successful call from a recognized client recorded for this project.");
+        setActivity(!log.enabled ? tr("Recording off. Enable logging in Activity before testing.") :
+          event ? [event.client, event.operation, new Date(event.time).toLocaleString(locale)].join(" · ") :
+          tr("No successful call from a recognized client recorded for this project."));
       } catch {
-        if (active) { setCall(false); setActivity("Activity unavailable."); }
+        if (active) { setCall(false); setActivity(tr("Activity unavailable.")); }
       }
       if (active) timer = window.setTimeout(read, 4000);
     }
@@ -65,16 +66,16 @@ export function FirstRun({ root, indexed, responding }: Props) {
     setCall(false);
     setActivity(undefined);
   }
-  if (skip) return <button onClick={toggle}>Show first steps</button>;
-  return <section className="first-run" aria-label="First steps">
-    <div className="sec-head"><h4>First steps</h4><button onClick={toggle}>Skip</button></div>
+  if (skip) return <button onClick={toggle}>{tr("Show first steps")}</button>;
+  return <section className="first-run" aria-label={tr("First steps")}>
+    <div className="sec-head"><h4>{tr("First steps")}</h4><button onClick={toggle}>{tr("Skip")}</button></div>
     <ol>
-      {[[indexed, "Project indexed"], [responding, "Server responding"], [call, "Agent call received"]].map(([ok, label]) =>
+      {[[indexed, tr("Project indexed")], [responding, tr("Server responding")], [call, tr("Agent call received")]].map(([ok, label]) =>
         <li key={String(label)} className={ok ? "done" : ""}>{ok ? "✓ " : "○ "}{label}</li>)}
     </ol>
-    <p>{!root ? "Select a repository, wait for indexing and open its graph." :
-      !indexed ? "Wait for a ready index. If indexing fails, review the error and retry." :
-      "Choose a client, review Connect and use Check server. Restart the client and start a new chat."}</p>
-    {root && <p className="muted">{activity ?? "Checking local activity…"}</p>}
+    {!call && <p>{!root ? tr("Select a repository, wait for indexing and open its graph.") :
+      !indexed ? tr("Wait for a ready index. If indexing fails, review the error and retry.") :
+      tr("Choose a client, review Connect and use Check server. Restart the client and start a new chat.")}</p>}
+    {root && <p className="muted">{activity ?? tr("Checking local activity…")}</p>}
   </section>;
 }

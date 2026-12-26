@@ -59,7 +59,7 @@ export default function GraphView({ data, selected, dark, onSelect, onExpand, on
     const edge = dark ? "#4a5568" : "#b4bdcb";
     c.style([
       { selector: "node", style: {
-        "background-color": "data(color)", label: "data(label)", color: text, "font-size": 10,
+        "background-color": "data(color)", label: "data(label)", color: text, "font-size": 12,
         "text-valign": "bottom", "text-margin-y": 4, "text-outline-width": 2,
         "text-outline-color": dark ? "#12151c" : "#ffffff", width: 22, height: 22,
         "border-width": 1, "border-color": dark ? "#12151c" : "#fff" } },

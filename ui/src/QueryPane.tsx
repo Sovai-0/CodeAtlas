@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type { ContextResult, GraphNode, SearchHit } from "./types";
@@ -32,18 +33,18 @@ function CopyResult({ result }: { result: ContextResult }) {
     setManual("");
     try {
       await navigator.clipboard.writeText(text);
-      setNotice(navigator.language.startsWith("ru") ? "Скопировано" : "Copied");
+      setNotice(tr("Copied"));
     } catch {
       setManual(text);
     } finally { setPending(false); }
   }
   return <>
     <div className="query-actions">
-      {result.acf && <button disabled={pending} onClick={() => void copy("ACF")}>Copy ACF</button>}
-      <button disabled={pending} onClick={() => void copy("JSON")}>Copy JSON</button>
-      <span role="status">{pending ? "Copying…" : notice}</span>
+      {result.acf && <button disabled={pending} onClick={() => void copy("ACF")}>{tr("Copy ACF")}</button>}
+      <button disabled={pending} onClick={() => void copy("JSON")}>{tr("Copy JSON")}</button>
+      <span role="status">{pending ? tr("Copying…") : notice}</span>
     </div>
-    {manual && <label>Clipboard unavailable. Select and copy manually.
+    {manual && <label>{tr("Clipboard unavailable. Select and copy manually.")}
       <textarea className="code manual-copy" readOnly rows={5} value={manual} onFocus={e => e.target.select()} />
     </label>}
   </>;
@@ -67,14 +68,14 @@ function ExactLookup({ root, onPick }: Pick<Props, "root" | "onPick">) {
     finally { setBusy(false); }
   }
   return <div className="notice">
-    Weak evidence. Check the suggested lines or refine the query with a file or symbol name.
+    {tr("Weak evidence. Check the suggested lines or refine the query with a file or symbol name.")}
     <form className="query-actions" onSubmit={e => { e.preventDefault(); void lookup(); }}>
-      <input aria-label="Exact symbol name" placeholder="Exact symbol name" value={name} disabled={busy}
+      <input aria-label={tr("Exact symbol name")} placeholder={tr("Exact symbol name")} value={name} disabled={busy}
         onChange={e => { setName(e.target.value); setMatches(undefined); setError(""); }} />
-      <button disabled={busy || !name.trim()}>{busy ? "Searching…" : "Find exact symbol"}</button>
+      <button disabled={busy || !name.trim()}>{busy ? tr("Searching…") : tr("Find exact symbol")}</button>
     </form>
     {error && <span role="alert">{error}</span>}
-    {matches?.length === 0 && <span>No exact match.</span>}
+    {matches?.length === 0 && <span>{tr("No exact match.")}</span>}
     {matches?.map(({ node }) => <button key={node.id} onClick={() => onPick(node)}>
       {node.name} · {node.span.path}:{node.span.start_line}
     </button>)}
@@ -129,39 +130,39 @@ export function QueryPane({ mode, root, active, revision, selected, onPick }: Pr
   const shown = result?.project === root ? result : undefined;
   const context = shown?.context;
   const stale = context?.stale || (shown && revision !== undefined && shown.revision !== revision);
-  const action = failure && matches(failure.request) ? "Retry" :
-    stale && matches(shown) ? "Refresh" : build ? "Build" : "Search";
-  return <div className="scroll query-pane" hidden={!active} ref={scroll} aria-label={mode}>
+  const action = failure && matches(failure.request) ? tr("Retry") :
+    stale && matches(shown) ? tr("Refresh") : build ? tr("Build") : tr("Search");
+  return <div className="scroll query-pane" hidden={!active} ref={scroll} aria-label={tr(mode)}>
     <form className="toolbar" onSubmit={e => { e.preventDefault(); void run(); }}>
-      <input ref={input} className="grow" aria-label={build ? "Context task" : "Search query"}
-        placeholder={build ? "Describe the task or symptom (any language)…" : "Search symbols and files…"}
+      <input ref={input} className="grow" aria-label={build ? tr("Context task") : tr("Search query")}
+        placeholder={build ? tr("Describe the task or symptom (any language)…") : tr("Search symbols and files…")}
         autoComplete="off" value={text} onChange={e => setText(e.target.value)} />
-      {build && <label>BPE budget <input type="number" min={250} max={100000} step={50} required
+      {build && <label>{tr("BPE budget")} <input type="number" min={250} max={100000} step={50} required
         value={budget} onChange={e => setBudget(e.target.value)} /></label>}
       <button type="submit" className="primary" disabled={disabled}>{action}</button>
     </form>
-    {!valid && <div className="notice">Use a budget from 250 to 100,000 in steps of 50.</div>}
-    {pending && <div role="status" className="notice">{build ? "Building" : "Searching"} “{pending.query}”…</div>}
+    {!valid && <div className="notice">{tr("Use a budget from 250 to 100,000 in steps of 50.")}</div>}
+    {pending && <div role="status" className="notice">{build ? tr("Building") : tr("Searching")} “{pending.query}”…</div>}
     {failure && <div role="alert" className="error">“{failure.request.query}” · {failure.message}</div>}
     {shown && <>
       <div className="pad">
-        <strong>Results for “{shown.query}”</strong>
-        {!matches(shown) && <span className="tag">Earlier input</span>}
-        {shown.revision !== undefined && <span className="muted"> · rev {shown.revision}</span>}
-        {stale && <div className="notice">Index changed. Refresh this result before using it.{" "}
+        <strong>{tr("Results for “")}{shown.query}”</strong>
+        {!matches(shown) && <span className="tag">{tr("Earlier input")}</span>}
+        {shown.revision !== undefined && <span className="muted"> {tr("· rev")} {shown.revision}</span>}
+        {stale && <div className="notice">{tr("Index changed. Refresh this result before using it.")}{" "}
           {!matches(shown) && <button onClick={() => {
             setText(shown.query);
             if (shown.budget !== undefined) setBudget(String(shown.budget));
-          }}>Restore input</button>}
+          }}>{tr("Restore input")}</button>}
         </div>}
         {context && <>
-          <p className="muted">{context.estimated_tokens}/{context.max_tokens} BPE tokens ({context.level ?? "L2"} ACF) · {context.hits.length} targets · {new Date(context.indexed_at * 1000).toLocaleString()}</p>
+          <p className="muted">{context.estimated_tokens}/{context.max_tokens} {tr("BPE tokens (")}{context.level ?? "L2"} ACF) · {context.hits.length} {tr("targets ·")} {new Date(context.indexed_at * 1000).toLocaleString(locale)}</p>
           <CopyResult key={shown.id} result={context} />
-          {context.acf && <details open><summary><b>Compact Agent Payload (ACF)</b></summary>
+          {context.acf && <details open><summary><b>{tr("Compact Agent Payload (ACF)")}</b></summary>
             <pre className="code"><code>{context.acf}</code></pre></details>}
         </>}
-        {!shown.hits.length && <p>No results.</p>}
-        {shown.hits.length > 0 && <p className="muted">1.00 marks the highest relative score for this query. Scores are not probabilities.</p>}
+        {!shown.hits.length && <p>{tr("No results.")}</p>}
+        {shown.hits.length > 0 && <p className="muted">{tr("1.00 marks the highest relative score for this query. Scores are not probabilities.")}</p>}
         {shown.hits[0] && weak(shown.hits[0]) && <ExactLookup key={shown.id} root={root} onPick={onPick} />}
       </div>
       {shown.hits.map(h => <button key={h.node.id} className="hit" aria-pressed={h.node.id === selected}
@@ -169,8 +170,8 @@ export function QueryPane({ mode, root, active, revision, selected, onPick }: Pr
         <b>{h.node.name}</b><span className="tag">{h.node.kind}</span>
         <span className="muted">{h.evidence.path}:{h.evidence.start_line}</span>
         <code>{h.snippet}</code><em>{h.score?.toFixed(2)} · {h.reason?.split("+").map(part =>
-          ({ sem: "semantic similarity", bm25: "text match", graph: "graph link", symbol: "symbol", exact: "exact match", event: "event and action" } as Record<string, string>)[part] ?? part
-        ).join(" + ")}</em>{weak(h) && <span className="tag">Weak evidence</span>}
+          ({ sem: tr("semantic similarity"), bm25: tr("text match"), graph: tr("graph link"), symbol: "symbol", exact: tr("exact match"), event: tr("event and action") } as Record<string, string>)[part] ?? part
+        ).join(" + ")}</em>{weak(h) && <span className="tag">{tr("Weak evidence")}</span>}
       </button>)}
     </>}
   </div>;

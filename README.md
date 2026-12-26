@@ -22,7 +22,7 @@ Start with Desktop for a guided setup. For terminal use or an editor with its ow
 
 Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
 
-Ask questions in multiple languages, including English and Russian. The interface is primarily English. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
+Ask questions in multiple languages, including English and Russian. The published Desktop uses English. In main, Desktop starts in Russian on Russian systems and English otherwise. Change it in **Settings → Language / Язык**. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
 
 <details>
 <summary>Source languages and analysis limits</summary>
@@ -43,11 +43,11 @@ Ask questions in multiple languages, including English and Russian. The interfac
 
 ## Desktop
 
-1. Open **+ Select repositories…** or **+ Add repositories…** and select a project root. Wait for the index. Use **Open graph → Context**, enter a function name and choose **Build**. Open a result and check the file and lines. If indexing fails, check the folder and write access, then retry.
-2. Open **Connect MCP** in the project. Choose your client and select **Connect** to write its MCP entry. In main, review the path and edits, then choose **Apply selected**. Adding the CLI to PATH and installing agent instructions are separate, optional changes. The downloaded version can write immediately.
+1. In main, go to **Repositories**. Open **+ Select repositories…** or **+ Add repositories…** and select a project root. Wait for the index. Use **Open graph → Context**, enter a function name and choose **Build**. Open a result and check the file and lines. If indexing fails, check the folder and write access, then retry.
+2. Open **Agents** in main or **Connect MCP** in the downloaded project view. Choose your client and select **Connect** to write its MCP entry. In main, review the path and edits, then choose **Apply selected**. Adding the CLI to PATH and installing agent instructions are separate, optional changes. The downloaded version can write immediately.
 3. Restart the client, open the indexed folder and start a new chat. Ask “Call `atlas_context` for shipping_fee, read the suggested lines and show which file and condition determine the fee.” Substitute a name from your project. Verify the tool call in the client and compare the answer with the source.
 
-In main, **First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **MCP activity → Enable logging** on the repository list before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
+In main, **First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **Activity → Enable logging** before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
 
 ## Portable CLI
 
@@ -81,7 +81,7 @@ Indexing creates `.codeatlas/` in the selected root. Before staging changes, ins
 
 In main, new Git projects use a local exclude rule. **Project memory → Memory mode…** offers Personal, Shared and Disabled. Sharing includes whole selected files and future writes. Switching back does not remove tracked history. Use **Export memory** outside the repository, then **Import memory** to preview conflicts and restore. The backup is unencrypted.
 
-In main, use **Disconnect** or preview `codeatlas disconnect --client codex --dry-run` and apply with `--apply TOKEN` using the preview token. Review optional PATH and instruction changes separately. For the release or a manually edited entry, back up the client configuration and remove only the CodeAtlas entry. Restart the client and verify its tools disappeared. **Remove from list** in main keeps data. Use **Manage project data…** for explicit cleanup. Run `codeatlas uninstall --dry-run` in main for an inventory. Quit Desktop and stop MCP before uninstalling or deleting the portable directory. Project data, backups, logs and client settings can remain.
+In main, use **Disconnect** or preview `codeatlas disconnect --client codex --dry-run` and apply with `--apply TOKEN` using the preview token. Review optional PATH and instruction changes separately. For the release or a manually edited entry, back up the client configuration and remove only the CodeAtlas entry. Restart the client and verify its tools disappeared. **Project actions → Remove from list** in main keeps data. For explicit cleanup open the project, expand **Project tools** on narrow screens, then use **Project actions → Manage project data…**. Run `codeatlas uninstall --dry-run` in main for an inventory. Quit Desktop and stop MCP before uninstalling or deleting the portable directory. Project data, backups, logs and client settings can remain.
 
 In main, the project sidebar offers **Stable symbol vectors**. Switching modes triggers a one-time vector refresh. Default batching is retained for existing projects. Individual processing reduces sensitivity to batch composition and can change ranking, indexing time and token use.
 
@@ -106,7 +106,7 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
 
 ### Local MCP activity
 
-On the Desktop home screen, **MCP activity → Enable logging** starts a local history for this OS profile. Recording is off by default. Restart older MCP servers once after updating. **Disable logging** stops writes across sessions using the same storage and keeps existing events. **Clear history** clears all projects and clients, including hidden rows.
+In Desktop, **Activity → Enable logging** starts a local history for this OS profile. Recording is off by default. Restart older MCP servers once after updating. **Disable logging** stops writes across sessions using the same storage and keeps existing events. **Clear history** clears all projects and clients, including hidden rows.
 
 The last 200 events contain the time, resolved project path, recognized client name from initialization, operation, duration and result code. Unrecognized client names are shown as unknown. The log excludes queries, arguments, code, responses, raw errors and environment values. Project paths can identify private projects. Keep the file private. CodeAtlas sends no activity data over the network.
 
