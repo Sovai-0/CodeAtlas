@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
+import { FirstRun } from "./FirstRun";
 import type * as T from "./types";
 
 import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
@@ -20,7 +21,8 @@ function serverMessage(result: T.ServerCheck) {
   return `Responding · v${result.version} · ${result.count} tools · ${result.ms} ms · ${result.binary}${hint}`;
 }
 
-export function ConnectAgentsModal({ onClose, pending, root }: {
+export function ConnectAgentsModal({ onClose, pending, root, indexed }: {
+  indexed: boolean;
   root: string | null;
   onClose: () => void;
   pending: React.MutableRefObject<Promise<unknown> | null>;
@@ -33,6 +35,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
   const [writing, setWriting] = useState(!!pending.current);
   const [checking, setChecking] = useState("");
   const [checks, setChecks] = useState<Record<string, string>>({});
+  const [responding, setResponding] = useState(false);
   const [success, setSuccess] = useState<string[]>([]);
   const [failures, setFailures] = useState<Failure[]>([]);
   const [copy, setCopy] = useState<{ message: string; failed: boolean }>();
@@ -75,6 +78,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
   }, [reload, pending]);
 
   function refresh() {
+    setResponding(false);
     setChecks({});
     setReadError("");
     setReading(true);
@@ -84,8 +88,10 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
   async function checkServer(client: T.AgentClientStatus) {
     if (!client.config || !root || checking) return;
     setChecking(client.id);
+    setResponding(false);
     try {
       const result = await api.checkServer(client.id, client.config.revision);
+      setResponding(result.state === "responding");
       setChecks(old => ({ ...old, [client.id]: serverMessage(result) }));
     } catch (error) {
       setChecks(old => ({ ...old, [client.id]: "Error · " + errMsg(error) }));
@@ -128,6 +134,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
     const completed = success;
     setReview(undefined);
     if (pending.current || !tasks.length) return;
+    setResponding(false);
     setChecks({});
     setWriting(true);
     setCopy(undefined);
@@ -215,10 +222,11 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
 
       {info && (
         <div className="modal-body">
+          <FirstRun root={root} indexed={indexed} responding={responding && !writing && !reading && !readError} />
           <div className="setup-section">
             <div className="setup-top">
               <div>
-                <b>CLI in Terminal PATH</b>
+                <b>CLI in Terminal PATH (optional)</b>
                 <span className="muted block-span">{info.path.install_entry}</span>
               </div>
               <div className="repo-card-btns">
@@ -263,7 +271,6 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
                     <div>Configuration · {configLabels[c.config?.state ?? "error"]}</div>
                     {c.config?.via_path && <div>Desktop PATH · {c.config.resolved ?? "Not found"}. Agent PATH may differ.</div>}
                     <div role="status">Server · {checking === c.id ? "Checking…" : checks[c.id] ?? "Not checked"}</div>
-                    <div>Agent · No activity data</div>
                   </div>
                 </div>
                 <div className="repo-card-btns">

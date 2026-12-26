@@ -1,76 +1,92 @@
-<div align="center">
-
-<img src="apps/desktop/icons/icon.png" alt="CodeAtlas Logo" width="84" height="84" />
-
 # CodeAtlas
 
-**AST Code Graph, Smart Context Packer & Project Memory MCP Server for Coding Agents (Runs Locally)**
+English · [Русский](README.ru.md)
 
-[![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=166b83)](https://github.com/Sovai-0/CodeAtlas/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/Sovai-0/CodeAtlas/build.yml?label=build)](https://github.com/Sovai-0/CodeAtlas/actions)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-237557)](#30-second-quickstart)
-[![Runtime](https://img.shields.io/badge/runtime-Local%20%C2%B7%20Offline%20ONNX-2d3544)](SECURITY.md)
-[![License](https://img.shields.io/badge/license-Apache--2.0%20with%20Commons%20Clause-4c566a)](LICENSE)
-[![CodeAtlas MCP server](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas/badges/score.svg)](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas)
+CodeAtlas helps your coding agent find the lines that answer a question. Indexing, search and the embedding model run locally without an API key. Your agent may send retrieved context to its provider.
 
-**English** · [**Русский (README.ru.md)**](README.ru.md)
+**[Download CodeAtlas Desktop](https://github.com/Sovai-0/CodeAtlas/releases/tag/v0.5.0)**
 
-CodeAtlas provides local structural context for **OpenCode, Claude Code, OpenAI Codex, Antigravity, Cursor, Windsurf and VS Code**. Indexing and retrieval work offline without API keys.
+“When is shipping free?” → `shipping.py:1–4` → the agent reads the condition and verifies that an order of 50 or more returns 0.
 
-<br />
+![Desktop Context in the main build with the ParcelDemo sample](docs/first-context.png)
 
-<img src="docs/hero-banner.svg" alt="CodeAtlas Architecture & ACF Context Pack" width="100%" />
+## Install · v0.5.0
 
-</div>
+Start with Desktop for a guided setup. For terminal use or an editor with its own MCP client, the CLI archive is enough. Sizes are approximate.
 
----
+| Platform | Desktop | Portable CLI |
+|---|---|---|
+| Windows x64 | [EXE · 105 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_x64-setup.exe) | [ZIP · 103 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-windows-x64.zip) |
+| macOS Apple Silicon (arm64) | [DMG · 125 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_aarch64.dmg) | [tar.gz · 104 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-macos-arm64.tar.gz) |
+| Linux x64 (Debian / Ubuntu) | [DEB · 128 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_amd64.deb) | [tar.gz · 106 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-linux-x64.tar.gz) |
 
-## Why CodeAtlas?
+Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
 
-Modern coding agents re-send the entire conversation history (30,000–150,000+ tokens) on **every tool call**. When an agent does 8–15 blind `rg` searches and dumps whole 600-line files into context — especially on symptom queries or cross-lingual prompts where keywords don't match literal function names — it burns your token quota and misses cross-file side effects.
+Ask questions in multiple languages, including English and Russian. The interface is primarily English. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
 
-**CodeAtlas replaces blind grep loops with one local `atlas_context` call (~400–1,100 real `o200k_base` BPE tokens):**
-- **AST-Aligned `[read]` Windows:** Exact `file:start-end` line ranges snapped to Tree-sitter function boundaries.
-- **End-to-End `[chain]` & 1-Line `[proof]` Evidence:** Traces HTTP routes / UI wrappers -> business logic -> DB mutations -> existing integration tests, citing key guards and assertions inline.
-- **5-Signal Hybrid + Offline Multilingual Semantic Search:** Combines exact identifier matching, SQLite FTS5 BM25, a **bundled quantized INT8 `multilingual-e5-small` ONNX model** (understand prompts in English, Russian, German, Chinese, Spanish, etc. against English code), 1-hop graph neighbors, and memory anchors via Reciprocal Rank Fusion (RRF).
-- **Persistent Project Memory & Multi-Agent Handoff (`.codeatlas/memory/`):** Stores `decisions.jsonl`, `solved_bugs.jsonl`, and `conventions.json` with automatic symbol-signature staleness verification (`!verify:signature_changed`), plus AST session deltas (`atlas_delta`).
-- **Set-and-Forget Global MCP Server:** One global `codeatlas serve` config works across all your repositories via `<cwd>` walking, umbrella multi-repo discovery, `MCP roots/list`, and the shared project registry — while exposing **`0` tools** in unindexed folders and never creating `.codeatlas/` unprompted.
+<details>
+<summary>Source languages and analysis limits</summary>
 
-### Measured Impact
+- Code & Systems (Tree-sitter AST + Cross-File Resolution):
+  - TypeScript / TSX & JavaScript / JSX — ES modules, barrel re-exports (`export * from`), JSONC `tsconfig.json` `paths` & `baseUrl`, Next.js App Router & Server Actions, frontend `fetch` / API route wrappers (`apiPost('/api/...')` -> `route.ts`), typed receiver calls, Vitest/Jest/Playwright test links.
+  - Rust — Multi-crate Cargo workspaces (`::` cross-crate calls, `use` trees, `pub use` / `pub mod` re-exports, Tauri `#[tauri::command]` bindings, `#[test]` links).
+  - Go — `go.mod` packages, same-package sibling files, typed receiver methods `func (s *Store) Method(...)`, function-wide short-var type inference (`s := pkg.NewStore(...)`), `http.HandleFunc` routes, `*_test.go`.
+  - Python — Relative & package imports, `__init__.py` re-exports, FastAPI routes, `pytest` / `unittest`.
+  - Java, Kotlin & C# — Packages/namespaces, same-package static & instance `ClassName.method()` resolution, OOP class-to-method `[chain]` bridging, `.csproj` project references, Gradle dependencies.
+  - C / C++, SQL & Prisma Schemas (model reads/writes inferred across services), Bash / Shell (`#` shebangs, `source`), PowerShell (`Import-Module`), HLSL & GLSL Shaders.
+- DevOps, Config & Markup Extractors:
+  - `Dockerfile`, `Caddyfile`, `systemd` (`.service`, `.timer`, `.socket`, `.mount`), `.ini` / `.properties`, `.xml`, `.toml`, `.yaml`, `.json`, `.html`, `.css`, `.md`, Windows `.cmd` / `.bat`, and extensionless `#!` scripts.
 
-[Historical CodeAtlas 0.4.3 results](VERIFICATION.md#historical-shell): 40–57% fewer exploratory shell commands in 18 Codex runs on three repositories. Reported shell stdout fell from 26.8 KB to 14.8 KB (about 45%). These figures cover shell activity only.
+</details>
 
-[CodeAtlas 0.5.0 results](VERIFICATION.md#paired-results) include all 12 Codex runs on one public repository. Both arms passed five of six checks. Of the five successful pairs, two used fewer total tokens with CodeAtlas and three used more. No price data was available.
+> The packages above are the published v0.5.0. This page also covers newer source builds from main that still display 0.5.0. In the published Desktop, **uncheck “Delete .codeatlas folder in repo” before removing a project** to keep its memory. Back up existing notes first. Try a disposable project before connecting a private repository.
 
-[Retrieval benchmark](VERIFICATION.md#retrieval-baseline) · [Run the experiments](VERIFICATION.md#reproduce-metrics)
+## Desktop
 
----
+1. Open **+ Select repositories…** or **+ Add repositories…** and select a project root. Wait for the index. Use **Open graph → Context**, enter a function name and choose **Build**. Open a result and check the file and lines. If indexing fails, check the folder and write access, then retry.
+2. Open **Connect MCP** in the project. Choose your client and select **Connect** to write its MCP entry. In main, review the path and edits, then choose **Apply selected**. Adding the CLI to PATH and installing agent instructions are separate, optional changes. The downloaded version can write immediately.
+3. Restart the client, open the indexed folder and start a new chat. Ask “Call `atlas_context` for shipping_fee, read the suggested lines and show which file and condition determine the fee.” Substitute a name from your project. Verify the tool call in the client and compare the answer with the source.
 
-## 30-Second Quickstart
+In main, **First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **MCP activity → Enable logging** on the repository list before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
 
-### 1. Install CodeAtlas
-Download the latest prebuilt package for your OS from [**GitHub Releases**](https://github.com/Sovai-0/CodeAtlas/releases):
+## Portable CLI
 
-| Platform | Desktop App + Tray Watcher + CLI | Headless CLI + Offline ONNX Archive |
-| --- | --- | --- |
-| **Windows x64** | `CodeAtlas_<ver>_x64-setup.exe` | `codeatlas-windows-x64.zip` |
-| **macOS (Apple Silicon)** | `CodeAtlas_<ver>_aarch64.dmg` | `codeatlas-macos-arm64.tar.gz` |
-| **Linux x64** | `CodeAtlas_<ver>_amd64.deb` | `codeatlas-linux-x64.tar.gz` |
+Extract the entire archive and keep `models` beside the executable. Run these commands in the project root, replacing the sample installation path and symbol. No PATH change is required.
 
-Both the Desktop installer and the portable archive bundle the `codeatlas` CLI/MCP binary **and** the offline INT8 `multilingual-e5-small` ONNX model — no Python or HuggingFace download required at runtime.
+```powershell
+$atlas = "C:\Tools\codeatlas-windows-x64\codeatlas.exe"
+& $atlas index
+& $atlas context shipping_fee --format acf
+& $atlas setup --client codex --dry-run
+```
 
-### 2. Index Your Repository
-- **Remove from list** stops Desktop monitoring for the displayed path. The index, project memory and settings stay on disk. Add the same folder again to resume.
-- Open a project and select **Manage project data… → Clear index only** to remove the SQLite database and its journals. This preserves memory, configuration, Git rules, exports and history. Select **Index** when ready to rebuild. The next revision continues from the retained manifest so old session shortcuts cannot hide rebuilt context.
-- **Delete project data** shows the exact file list and active and archived memory counts. Review the files first. Choose a private folder outside the project and type `DELETE`. Desktop verifies an unencrypted memory backup before removing the listed files. The backup excludes settings, reports, session history and handoff tasks. Save those separately if needed. Unlisted files, Git rules, coordination lock files and directories remain.
-- If SQLite is busy, close the other client and review again. Cleanup never forces a locked database closed. The optional **Also remove from list** action runs only after cleanup succeeds. If saving the list fails, the project stays available. For a missing folder use **Remove from list**.
-- **Desktop App:** Launch **CodeAtlas**, click **+ Add repositories…** (`Ctrl+Click` / `Cmd+Click` to add multiple folders). CodeAtlas indexes up to 50 repositories into `<repo>/.codeatlas/index.db` and keeps watching file changes in real time from the system tray.
-- To test the server, open a project and choose **Connect MCP → Check server**. Desktop runs its bundled CLI in that folder, checks the MCP handshake and lists tools. A recognized configuration alone does not verify the server. Codex may see zero tools without an index. Build the index or choose an indexed project.
-- Desktop shows where its own PATH resolves `codeatlas`. Your client may use a different PATH. Existing entries are preserved. Resolve conflicts manually, then choose **Reload settings**. Restart the client, open a fresh session and ask “Use atlas_context to locate the entry point.” Desktop checks do not establish agent activity.
-- **Or via Terminal CLI:**
-  ```sh
-  codeatlas --project /path/to/your-repo index
-  ```
+```sh
+atlas="$HOME/tools/codeatlas-linux-x64/codeatlas"  # macOS: codeatlas-macos-arm64
+"$atlas" index
+"$atlas" context shipping_fee --format acf
+"$atlas" setup --client codex --dry-run
+```
+
+Review the preview and repeat setup without `--dry-run` only to apply it. Then follow Desktop step 3. In the rest of this guide, replace `codeatlas` with the same executable path if needed.
+
+## Check the connection
+
+- Expect a file and line range from `codeatlas context shipping_fee --format acf`. In main, run `codeatlas status`, `codeatlas doctor` and, after configuring Codex, `codeatlas setup --verify --client codex`. Look for a responding server and seven tools in an indexed project. In the release, use the client's MCP tool list. `codeatlas serve` waits for MCP on standard input.
+- A server can respond with zero tools in Codex when it cannot locate an indexed workspace. Check the executable, enabled client entry and working folder. After indexing, reconnect or restart and open a fresh chat.
+- From a subfolder, specify the root with `codeatlas --project .. context shipping_fee --format acf` if it is one level up. To pin a server, use `codeatlas --project "/absolute/project" serve`. With multiple roots, pass the absolute `project` path on each tool call. A unique repository name also works in main.
+
+## Your data and removal
+
+Indexing creates `.codeatlas/` in the selected root. Before staging changes, inspect `git status --short` and `git ls-files -- .codeatlas`. Never assume older notes are private. Keep a separate copy of `.codeatlas/memory/` with all writers stopped. Rebuilding the index cannot recover notes.
+
+In main, new Git projects use a local exclude rule. **Project memory → Memory mode…** offers Personal, Shared and Disabled. Sharing includes whole selected files and future writes. Switching back does not remove tracked history. Use **Export memory** outside the repository, then **Import memory** to preview conflicts and restore. The backup is unencrypted.
+
+In main, use **Disconnect** or preview `codeatlas disconnect --client codex --dry-run` and apply with `--apply TOKEN` using the preview token. Review optional PATH and instruction changes separately. For the release or a manually edited entry, back up the client configuration and remove only the CodeAtlas entry. Restart the client and verify its tools disappeared. **Remove from list** in main keeps data. Use **Manage project data…** for explicit cleanup. Run `codeatlas uninstall --dry-run` in main for an inventory. Quit Desktop and stop MCP before uninstalling or deleting the portable directory. Project data, backups, logs and client settings can remain.
+
+In main, the project sidebar offers **Stable symbol vectors**. Switching modes triggers a one-time vector refresh. Default batching is retained for existing projects. Individual processing reduces sensitivity to batch composition and can change ranking, indexing time and token use.
+
+<details>
+<summary>Local data, Git rules and recovery (main)</summary>
 
 ### Project memory and Git
 
@@ -87,29 +103,6 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
 - **Import memory** opens a preview. Use only trusted backups. Review each conflict and select **Keep current** or **Use incoming**. Conventions are compared as a single group. By default local-only entries stay in place. Select a folder for the automatic safety copy to start restoring. If the project has no index, build it afterwards.
 - After an interruption, preview the same file again to finish, or import the safety copy to roll back. **Exact recovery** removes local-only items and uses every incoming version. Review these removals before continuing. Invalid or unsupported records block the restore.
 - Without Git, or if the local rule fails, new folders get an internal ignore rule. If warned, check `git status --porcelain` and `git ls-files -- .codeatlas/memory` before staging anything.
-- For builders that only read the project-root `.gitignore`, use **Preview .gitignore** and **Apply rule**, or run `codeatlas git-ignore`, review the path and diff, then run `codeatlas git-ignore --apply <token>` with the returned token. This appends `/.codeatlas/` to the project file. Review its effect on shared memory before committing it.
-
-### 3. Connect Your Coding Agents
-- **Desktop App:** Open **Connect Agents & CLI**. Choose **Connect** for one client or **Connect all detected** to register `codeatlas serve`. Adding the CLI to `PATH` and installing global instructions are separate actions.
-- Review the recipients, paths and proposed edits. Uncheck any unwanted changes and choose **Apply selected**. Use **Copy** for manual setup. **Disconnect** removes an unchanged entry created by this installation. Remove project instructions from **Project instructions** and global blocks or PATH separately from **Connect Agents & CLI**.
-- If reading settings fails or takes longer than 10 seconds, choose **Retry**. After a partial save, **Retry failed** previews only the failed writes. Closing the dialog leaves writes in progress.
-- **Or via Terminal CLI:**
-  ```sh
-  # Auto-detect installed agents (OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, VS Code),
-  # add `codeatlas` to your user PATH, and install global agent workflow rules:
-  codeatlas setup --global-guide --add-path
-
-  # Or target a specific client (non-destructive merge into existing config):
-  codeatlas setup --client opencode
-  codeatlas setup --client claude
-  codeatlas setup --client codex
-  ```
-
-Use `codeatlas setup --client codex --dry-run` or `codeatlas disconnect --client codex --dry-run` to review one change. Replace `--dry-run` with `--apply TOKEN` to require the exact preview. Without either flag the command applies its own fresh plan immediately. Separate previews include `disconnect --global-guide codex --dry-run`, `disconnect --project-guide agents --dry-run` and `disconnect --path --dry-run`. Restart clients and refresh the terminal environment after changes.
-
-Local ownership receipts live in the application configuration directory under `integrations/`. Keep them private. Older entries, manually changed sections and unsupported formats (including JSON with comments) can require manual review. Existing entries are never adopted on a repeated setup. PATH removal checks supported client configurations. Check other scripts and clients yourself before removing it.
-
-`codeatlas uninstall --dry-run` lists integrations and retained data in registered projects. Include `--project DIR` for an extra project. Disconnect desired integrations separately, stop Desktop and MCP, then use the OS uninstaller or remove the portable folder. Project memory and indexes remain.
 
 ### Local MCP activity
 
@@ -141,11 +134,18 @@ Diagnostics return `ok`, `errors` and `hints`. Exit 0 indicates success, 1 a fai
 
 ---
 
-## Manual MCP Configuration Reference
+### Reproducible symbol vectors
 
-Every agent uses a **single global `codeatlas serve` entry** (no hardcoded `--project` path needed). Replace `<path-to-codeatlas>` with `codeatlas` (once added to `PATH`) or the full binary path.
+Set `"stable_symbol_vectors": true` in the project's existing `.codeatlas/config.json` and run `codeatlas update`. This optional mode embeds each code symbol individually so neighboring passages cannot change its vector during incremental updates. It requires the local semantic model and semantic search. Switching either way regenerates symbol vectors once. Ranking, reading cost and indexing time can change. The default is `false` (batched). Memory embeddings are unchanged.
 
-<details open>
+</details>
+
+<details>
+<summary>Manual MCP configuration</summary>
+
+Use the full executable path instead of `codeatlas` if it is outside PATH.
+
+<details>
 <summary><b>OpenCode</b> (<code>~/.config/opencode/opencode.json</code>)</summary>
 
 ```json
@@ -229,68 +229,37 @@ args = ['serve']
 ```
 </details>
 
-### Agent Workflow Instructions (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`)
+</details>
 
-To teach agents to open with `atlas_context` and read `[read]` windows instead of running blind searches, install the marked `<!-- codeatlas:begin -->` block either per repository or globally:
-
-```sh
-# Per-repository (AGENTS.md, CLAUDE.md, or GEMINI.md):
-codeatlas --project /path/to/repo install-guide --confirm agents
-
-# Global user rules (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.config/opencode/AGENTS.md, ~/.gemini/GEMINI.md):
-codeatlas install-guide --global --confirm detected
-```
-
----
-
-### Reproducible symbol vectors
-
-Set `"stable_symbol_vectors": true` in the project's existing `.codeatlas/config.json` and run `codeatlas update`. This optional mode embeds each code symbol individually so neighboring passages cannot change its vector during incremental updates. It requires the local semantic model and semantic search. Switching either way regenerates symbol vectors once. Ranking, reading cost and indexing time can change. The default is `false` (batched). Memory embeddings are unchanged.
-
-## The 7 MCP Tools
-
-CodeAtlas deliberately keeps its MCP surface compact (**7 tools**) so tool schemas never bloat your agent's system prompt:
+<details>
+<summary>Seven MCP tools and search architecture</summary>
 
 | Tool | Purpose |
 | --- | --- |
-| **`atlas_context`** | **Primary turn-1 tool.** Builds progressive `L0`–`L4` task context under a strict `o200k_base` BPE budget (`[read]`, `[chain]`, `[proof]`, `[focus]`, `hub:N` blast radius, recalled `[memory]`, and session delta). |
-| **`atlas_inspect`** | Deep-dive a symbol, route, file, or module: execution trace (`mode="flow"`), shortest structural path `A <-> B` (`mode="path"` with `to`), blast radius (`"impact"`), `"callers"`, `"callees"`, `"deps"`, `"tests"`, or `"symbol"`. |
-| **`atlas_search`** | Fast 5-signal hybrid RRF search (`"all"`, `"symbol"`, or `"semantic"`) without dumping raw file blobs. |
-| **`atlas_delta`** | Returns only AST symbol, signature, architecture, and test changes since a revision or agent session watermark. |
-| **`atlas_memory`** | Record, search, list, or archive persistent project notes (`decision`, `solved_bug`, `known_issue`, `convention`) anchored to live code symbols. |
-| **`atlas_handoff`** | Create, claim, and complete scoped multi-agent subtasks (`T-001`) with file lock conflict tracking across agents. |
-| **`atlas_refresh`** | Incrementally re-scan changed files (`mtime + size` stat-skip + parallel Rayon AST + ONNX batching). |
+| `atlas_context` | Primary turn-1 tool. Builds progressive `L0`–`L4` task context with a target `o200k_base` BPE budget (`[read]`, `[chain]`, `[proof]`, `[focus]`, `hub:N` blast radius, recalled `[memory]`, and session delta). |
+| `atlas_inspect` | Deep-dive a symbol, route, file, or module: execution trace (`mode="flow"`), shortest structural path `A <-> B` (`mode="path"` with `to`), blast radius (`"impact"`), `"callers"`, `"callees"`, `"deps"`, `"tests"`, or `"symbol"`. |
+| `atlas_search` | Fast 5-signal hybrid RRF search (`"all"`, `"symbol"`, or `"semantic"`) without dumping raw file blobs. |
+| `atlas_delta` | Returns only AST symbol, signature, architecture, and test changes since a revision or agent session watermark. |
+| `atlas_memory` | Record, search, list, or archive persistent project notes (`decision`, `solved_bug`, `known_issue`, `convention`) anchored to live code symbols. |
+| `atlas_handoff` | Create, claim, and complete scoped multi-agent subtasks (`T-001`) with file lock conflict tracking across agents. |
+| `atlas_refresh` | Incrementally re-scan changed files (`mtime + size` stat-skip + parallel Rayon AST + ONNX batching). |
 
----
+At a tiny positive budget a single coordinate can exceed the limit. A zero budget returns empty ACF.
 
-## Supported Languages & Framework Intelligence
+![CodeAtlas](docs/hero-banner.svg)
 
-- **Code & Systems (Tree-sitter AST + Cross-File Resolution):**
-  - **TypeScript / TSX & JavaScript / JSX** — ES modules, barrel re-exports (`export * from`), JSONC `tsconfig.json` `paths` & `baseUrl`, Next.js App Router & Server Actions, frontend `fetch` / API route wrappers (`apiPost('/api/...')` -> `route.ts`), typed receiver calls, Vitest/Jest/Playwright test links.
-  - **Rust** — Multi-crate Cargo workspaces (`::` cross-crate calls, `use` trees, `pub use` / `pub mod` re-exports, Tauri `#[tauri::command]` bindings, `#[test]` links).
-  - **Go** — `go.mod` packages, same-package sibling files, typed receiver methods `func (s *Store) Method(...)`, function-wide short-var type inference (`s := pkg.NewStore(...)`), `http.HandleFunc` routes, `*_test.go`.
-  - **Python** — Relative & package imports, `__init__.py` re-exports, FastAPI routes, `pytest` / `unittest`.
-  - **Java, Kotlin & C#** — Packages/namespaces, same-package static & instance `ClassName.method()` resolution, OOP class-to-method `[chain]` bridging, `.csproj` project references, Gradle dependencies.
-  - **C / C++**, **SQL & Prisma Schemas** (model reads/writes inferred across services), **Bash / Shell** (`#` shebangs, `source`), **PowerShell** (`Import-Module`), **HLSL & GLSL Shaders**.
-- **DevOps, Config & Markup Extractors:**
-  - `Dockerfile`, `Caddyfile`, `systemd` (`.service`, `.timer`, `.socket`, `.mount`), `.ini` / `.properties`, `.xml`, `.toml`, `.yaml`, `.json`, `.html`, `.css`, `.md`, Windows `.cmd` / `.bat`, and extensionless `#!` scripts.
+</details>
 
----
+<details>
+<summary>Measurements and limitations</summary>
 
-## First-Run Notes (SmartScreen, Gatekeeper & Checksums)
+[Historical CodeAtlas 0.4.3 results](VERIFICATION.md#historical-shell): 40–57% fewer exploratory shell commands in 18 Codex runs on three repositories. Reported shell stdout fell from 26.8 KB to 14.8 KB (about 45%). These figures cover shell activity only.
 
-CodeAtlas releases are built transparently on GitHub Actions and include a `SHA256SUMS.txt` manifest on every release.
+[CodeAtlas 0.5.0 results](VERIFICATION.md#paired-results) include all 12 Codex runs on one public repository. Both arms passed five of six checks. Of the five successful pairs, two used fewer total tokens with CodeAtlas and three used more. No price data was available.
 
-- **Checksum Verification:**
-  - Windows (PowerShell): `Get-FileHash .\CodeAtlas_*_x64-setup.exe -Algorithm SHA256`
-  - macOS / Linux: `shasum -a 256 codeatlas-*`
-- **Windows SmartScreen:** Open-source builds are not EV-signed yet. If Windows SmartScreen appears on first launch, click **More info** -> **Run anyway**.
-- **macOS Gatekeeper:** After dragging `CodeAtlas.app` to `/Applications`, clear the quarantine attribute once if macOS blocks opening an unsigned app:
-  ```sh
-  xattr -cr /Applications/CodeAtlas.app
-  ```
+[Retrieval benchmark](VERIFICATION.md#retrieval-baseline) · [Run the experiments](VERIFICATION.md#reproduce-metrics)
 
----
+</details>
 
 ## Build from Source
 
@@ -307,17 +276,12 @@ cargo test --workspace --locked
 
 # 4. Build release CLI/MCP server & run end-to-end 7-tool stdio MCP smoke test
 cargo build --release --locked -p codeatlas
-python scripts/smoke.py target/release/codeatlas
+python scripts/smoke.py target/release/codeatlas  # Windows: target/release/codeatlas.exe
 
 # 5. (Optional) Build native desktop installer (.exe / .dmg / .deb)
 npm --prefix ui run desktop -- build
 ```
 
----
+## Security and license
 
-## Privacy, Security & License
-
-- **Glama MCP Directory & Online Inspector:** Browse CodeAtlas's 7-tool MCP schema and quality score on the [Glama MCP Server Directory](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas), or inspect MCP protocol payloads online with [Glama MCP Inspector](https://glama.ai/mcp/inspector).
-- **Local & Redacted by Default:** No telemetry, no external network requests, automatic `.env` / key / token redaction before indexing, and strict symlink traversal protection. See [`SECURITY.md`](SECURITY.md) for details.
-- **License:** Licensed under the **Apache License, Version 2.0 with Commons Clause License Condition v1.0** ([`LICENSE`](LICENSE) · [`NOTICE`](NOTICE) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
-  You and your company are completely free to use, modify, fork, and redistribute CodeAtlas internally or publicly with attribution — you simply may not rebrand and sell CodeAtlas itself as a commercial product or paid hosted service.
+[Security](SECURITY.md) · [License](LICENSE) · [Notice](NOTICE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -143,6 +143,11 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .query-pane { overflow-wrap: anywhere; }
 .query-pane input[type="number"] { width: 100px; }
 .toolbar input:invalid { border-color: var(--err); }
+.first-run { margin: 12px 0; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+.first-run ol { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding: 0; }
+.first-run li { font-weight: 600; }
+.first-run .done { color: var(--accent); }
+.first-run p { margin: 6px 0 0; }
 .query-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .manual-copy { display: block; width: 100%; color: inherit; }
 .hit[aria-pressed="true"] { background: var(--surface2); box-shadow: inset 3px 0 var(--accent); }

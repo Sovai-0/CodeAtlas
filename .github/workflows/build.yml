@@ -130,6 +130,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -144,11 +145,13 @@ jobs:
         with:
           files: release-assets/*
           generate_release_notes: true
-          append_body: |
-
-            ---
-            ### First-Run Notes & Checksum Verification
-            - **Verify integrity:** Compare downloaded files against `SHA256SUMS.txt` (`certutil -hashfile <file> SHA256` on Windows, `shasum -a 256 <file>` on macOS/Linux).
-            - **Windows SmartScreen:** Open-source builds are unsigned; if SmartScreen prompts on first launch, click **More info -> Run anyway**.
-            - **macOS Gatekeeper:** After dragging `CodeAtlas.app` to `/Applications`, clear the quarantine attribute once if prompted: `xattr -cr /Applications/CodeAtlas.app`.
-            - **1-Click Agent Setup:** Open CodeAtlas Desktop and click **Connect Agents**, or run `codeatlas setup --global-guide --add-path`.
+          body: |
+            ### Start with Desktop
+            Choose the Windows x64 EXE, macOS arm64 DMG or Linux x64 DEB. ZIP and tar.gz contain the portable CLI.
+            Compare the download with `SHA256SUMS.txt` before opening it. Keep OS protections enabled.
+            Add a repository, wait for indexing and open **Connect MCP**. Restart your client and ask it to call `atlas_context` for a known symbol.
+            [English guide](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) · [Русский](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.ru.md)
+      - name: Verify published desktop and portable links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_downloads.py "$GITHUB_REF_NAME"

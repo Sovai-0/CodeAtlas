@@ -33,6 +33,7 @@ const MAX_RECENT_PROJECTS: usize = 50;
 
 #[derive(Clone, Serialize)]
 struct ProjectSummary {
+    elapsed_ms: Option<u64>,
     root: String,
     name: String,
     auto_update: bool,
@@ -67,6 +68,7 @@ struct Workspace {
 }
 
 struct Session {
+    timing: Mutex<Option<(Instant, Option<Duration>)>>,
     access: std::sync::RwLock<()>,
     root: PathBuf,
     progress: Mutex<Progress>,
@@ -263,6 +265,7 @@ impl Session {
             }
         };
         let session = Arc::new(Self {
+            timing: Mutex::new(None),
             access: Default::default(),
             root,
             progress: Mutex::new(initial_progress),
@@ -307,6 +310,8 @@ impl Session {
                         && fallback_checked.elapsed() >= Duration::from_secs(15)));
 
             if manual || automatic {
+                let started = Instant::now();
+                *self.timing.lock().unwrap() = Some((started, None));
                 dirty_since = None;
                 self.cancelled.store(false, Ordering::Release);
                 if self.stopped.load(Ordering::Acquire) {
@@ -343,8 +348,6 @@ impl Session {
                         },
                     )
                 };
-                drop(gate_guard);
-
                 if result.is_ok() {
                     let desired_auto = self.auto.load(Ordering::Acquire);
                     if let Ok(mut cfg) = Config::read(&self.root) {
@@ -354,6 +357,8 @@ impl Session {
                         }
                     }
                 }
+                drop(gate_guard);
+                *self.timing.lock().unwrap() = Some((started, Some(started.elapsed())));
                 if let Err(error) = result {
                     let mut progress = self.progress.lock().unwrap();
                     if self.cancelled.load(Ordering::Acquire) {
@@ -433,6 +438,9 @@ fn recent_projects(workspace: State<'_, Workspace>) -> Vec<ProjectSummary> {
                 let progress = session.progress.lock().unwrap().clone();
                 let auto_active = session.auto.load(Ordering::Acquire);
                 ProjectSummary {
+                    elapsed_ms: session.timing.lock().unwrap().map(|(start, done)| {
+                        done.unwrap_or_else(|| start.elapsed()).as_millis() as u64
+                    }),
                     root: entry.root,
                     name: entry.name,
                     auto_update: auto_active,
@@ -444,6 +452,7 @@ fn recent_projects(workspace: State<'_, Workspace>) -> Vec<ProjectSummary> {
                 }
             } else {
                 ProjectSummary {
+                    elapsed_ms: None,
                     root: entry.root,
                     name: entry.name,
                     auto_update: entry.auto_update && indexed,
@@ -736,6 +745,43 @@ fn quit_app(
     win_tracker.flush();
     workspace.stop_all();
     app.exit(0);
+}
+
+#[tauri::command]
+fn symbol_vector_mode(
+    workspace: State<'_, Workspace>,
+    project: String,
+    enabled: Option<bool>,
+) -> AppResult<Value> {
+    let _guard = workspace.normal_operation()?;
+    let session = workspace.session()?;
+    check_query_root(&session.root, &project).map_err(error)?;
+    let _gate = if enabled.is_some() {
+        Some(
+            session
+                .update_gate
+                .try_lock()
+                .map_err(|_| "Indexing in progress. Retry when idle.")?,
+        )
+    } else {
+        None
+    };
+    let mut config = Config::read(&session.root).map_err(error)?;
+    if let Some(value) = enabled {
+        if !atlas_core::has_index(&session.root) || !config.semantic_search {
+            return Err("Requires an index and semantic search.".into());
+        }
+        if config.stable_symbol_vectors != value {
+            config.stable_symbol_vectors = value;
+            config.write(&session.root).map_err(error)?;
+            if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) =
+                session.refresh.try_send(())
+            {
+                return Err("Setting saved. Reopen the project and run Update.".into());
+            }
+        }
+    }
+    Ok(serde_json::json!({"stable":config.stable_symbol_vectors,"semantic":config.semantic_search}))
 }
 
 #[tauri::command]
@@ -1303,6 +1349,7 @@ fn main() {
             update_all_projects,
             cancel_index,
             set_auto_update,
+            symbol_vector_mode,
             mcp_config_snippet,
             agent_setup_status,
             check_mcp_server,

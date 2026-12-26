@@ -12,6 +12,7 @@ export interface MemoryPreview {
 }
 
 export interface RecentProject {
+  elapsed_ms?: number | null;
   root: string;
   name: string;
   auto_update?: boolean;

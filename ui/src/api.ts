@@ -23,6 +23,8 @@ export const api = {
     invoke<T.ChangePreview>("integration_change", { ...task, apply }),
   quit: () => invoke<void>("quit_app"),
   status: () => invoke<T.ProjectStatus>("project_status"),
+  vectors: (project: string, enabled?: boolean) =>
+    invoke<{stable: boolean; semantic: boolean}>("symbol_vector_mode", { project, enabled }),
   startIndex: (root?: string) => invoke<void>("start_index", { root }),
   updateAllProjects: () => invoke<number>("update_all_projects"),
   cancelIndex: (root?: string) => invoke<void>("cancel_index", { root }),

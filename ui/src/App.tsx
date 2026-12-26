@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { Activity } from "./Activity";
+import { VectorSetting } from "./FirstRun";
 import { QueryPane, validNumber } from "./QueryPane";
 import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 import { MemoryBackup } from "./MemoryBackup";
@@ -270,7 +271,7 @@ export default function App() {
               {busy
                 ? <button onClick={() => api.cancelIndex().catch(fail)}>Cancel</button>
                 : <button className="primary" onClick={() => api.startIndex().then(() => api.status().then(setStatus)).catch(fail)}>
-                    {phase === "ready" ? "Update" : "Index"}
+                    {phase === "ready" ? "Update" : phase === "error" ? "Retry" : "Index"}
                   </button>}
               <button onClick={close} title="Return to repository list (background watching continues)">← All repos</button>
               <button className="recent-del" disabled={removing} title="Remove from list"
@@ -287,6 +288,7 @@ export default function App() {
                 onChange={(e) => api.setAutoUpdate(e.target.checked).then(() => { api.status().then(setStatus); refreshRecents(); }).catch(fail)} />
               Auto-update on changes
             </label>
+            {overview && <VectorSetting key={root} project={root} busy={busy} />}
             {overview && <Stats o={overview} />}
             <ProjectMemory key={root} project={root} onError={fail} onRestore={() => {
               setInspectors({}); setMemoryRevision(n => n + 1);
@@ -318,8 +320,8 @@ export default function App() {
             }} />
           {recent.length === 0 ? (
             <div className="empty">
-              <h2>Watch &amp; index your repositories</h2>
-              <p>Add one or multiple repositories (Ctrl+Click in the folder picker). All enabled repositories auto-index in the background while CodeAtlas runs or sits in the system tray.</p>
+              <h2>Find the code behind a question</h2>
+              <p>Choose a folder to build a local index. Open its graph, then use Connect MCP to check the server and verify a call from your agent.</p>
               <div className="row" style={{ justifyContent: "center" }}>
                 <button className="primary" onClick={() => void addWatchedRepos()}>+ Select repositories…</button>
                 <button onClick={() => setShowConnectModal(true)}>Connect Agents…</button>
@@ -330,7 +332,7 @@ export default function App() {
               <div className="dash-head">
                 <div>
                   <h2>Watched Repositories ({watchingCount} active / {recent.length} total)</h2>
-                  <p className="muted">All enabled repositories stay watched simultaneously while CodeAtlas is running or minimized to the system tray. Open Codex directly in any indexed repository folder to start chatting.</p>
+                  <p className="muted">Open graph → Connect MCP to check the server and your first agent call. Auto-watch runs while CodeAtlas is open or in the tray.</p>
                 </div>
                 <div className="dash-actions">
                   <button onClick={() => setShowConnectModal(true)}>Connect Agents</button>
@@ -363,7 +365,8 @@ export default function App() {
                         <span className={`repo-badge ${dotClass}`}><i className={`mini-dot ${dotClass}`} />{badgeText}</span>
                       </div>
                       {rBusy && <div className="bar"><i style={{ width: `${rPct}%` }} /></div>}
-                      {r.message && <p className="muted repo-msg">{r.message}</p>}
+                      {r.elapsed_ms != null && <small>{rBusy ? "Elapsed" : "Last run"} · {(r.elapsed_ms / 1000).toFixed(1)} s</small>}
+                      {r.message && <p className={r.phase === "error" ? "error" : "muted repo-msg"}>{r.message}</p>}
                       <div className="repo-card-foot">
                         <label className="repo-watch-toggle">
                           <input type="checkbox" checked={Boolean(r.auto_update)}
@@ -374,7 +377,7 @@ export default function App() {
                           {rBusy ? (
                             <button onClick={() => api.cancelIndex(r.root).then(refreshRecents).catch(fail)}>Cancel</button>
                           ) : (
-                            <button onClick={() => void triggerRepoIndex(r.root)}>{r.indexed ? "Update" : "Index"}</button>
+                            <button onClick={() => void triggerRepoIndex(r.root)}>{r.phase === "error" ? "Retry" : r.indexed ? "Update" : "Index"}</button>
                           )}
                           <button className="primary" onClick={() => void open(r.root, true)}>Open graph</button>
                         </div>
@@ -439,7 +442,7 @@ export default function App() {
         refreshRecents();
       }}/>}
       {showConnectModal && (
-        <ConnectAgentsModal key={root} root={root} onClose={() => setShowConnectModal(false)} pending={pendingSetup} />
+        <ConnectAgentsModal key={root} root={root} indexed={phase === "ready" && overview?.root === root} onClose={() => setShowConnectModal(false)} pending={pendingSetup} />
       )}
     </div>
   );

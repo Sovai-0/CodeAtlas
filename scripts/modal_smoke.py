@@ -249,7 +249,20 @@ def check(page):
         page.evaluate("value => window.outcome = value", outcome)
         button("Check server").click()
         expect(row).to_contain_text(result)
-        expect(row).to_contain_text("Agent · No activity data")
+        steps = dialog.get_by_label("First steps")
+        expect(steps).to_contain_text(("✓" if outcome == "responding" else "○") + " Server responding")
+        expect(steps).to_contain_text("○ Agent call received")
+    button("Skip").click()
+    expect(steps).to_have_count(0)
+    page.evaluate("""window.logState={enabled:true, events:[
+        {operation:"atlas_context",client:"codex",project:"other",time:10},
+        {operation:"tools/list",client:"codex",project:"sample",time:11},
+        {operation:"atlas_search",client:"codex",project:"sample",time:12,error:"tool_error"}]}""")
+    button("Show first steps").click()
+    expect(steps).to_contain_text("No successful call")
+    page.evaluate("logState.events.push({operation:'atlas_context',client:'codex',project:'sample',time:Date.now()})")
+    expect(steps).to_contain_text("✓ Agent call received", timeout=7000)
+    page.evaluate("window.logState={enabled:false,events:[]}")
     page.evaluate("mockInfo.clients[0].config.revision = 'external'")
     expect(row).to_contain_text("Not checked", timeout=7000)
     page.evaluate("mockInfo.clients[0].config.revision = 'start'")
