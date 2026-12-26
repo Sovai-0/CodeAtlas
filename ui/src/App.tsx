@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { Activity } from "./Activity";
+import { QueryPane, validNumber } from "./QueryPane";
 import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
@@ -27,9 +28,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("graph");
   const [memoryRevision, setMemoryRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [sel, setSel] = useState<T.GraphNode | null>(null);
-  const [source, setSource] = useState<T.SourceResult | null>(null);
-  const [relationship, setRelationship] = useState<T.GraphEdge | null>(null);
+  type Inspector = { sel?: T.GraphNode; relationship?: T.GraphEdge; source?: T.SourceResult; error?: string; revision?: number };
+  const [inspectors, setInspectors] = useState<Partial<Record<Tab, Inspector>>>({});
+  const { sel, relationship, source, error: sourceError } = inspectors[tab] ?? {};
   const [typedPath, setTypedPath] = useState("");
   const [focus, setFocus] = useState<{ id: string; kind: T.GraphKind } | null>(null);
   const [removingRoot, setRemovingRoot] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export default function App() {
   const [cleaning, setCleaning] = useState(false);
   const [cleanupNotice, setCleanupNotice] = useState("");
   const pendingSetup = useRef<Promise<unknown> | null>(null);
-  const selection = useRef(0);
+  const opening = useRef(false);
 
   const fail = useCallback((e: unknown) => setError(errMsg(e)), []);
 
@@ -77,30 +78,19 @@ export default function App() {
     return () => { active = false; clearInterval(t); };
   }, [root, anyRepoBusy, fail]);
 
-  const open = async (r?: string | null) => {
+  const open = async (path: string, graph = false) => {
+    if (opening.current) return;
+    opening.current = true;
     setRemovingRoot(null);
+    setError(null);
     try {
-      if (r) {
-        selection.current += 1;
-        setError(null); setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
-        setRoot(await api.openProject(r));
-        setStatus(await api.status());
-        refreshRecents();
-        return;
-      }
-      const paths = await api.pickRoots();
-      if (paths.length === 0) return;
-      setError(null);
-      if (paths.length === 1) {
-        selection.current += 1;
-        setSel(null); setRelationship(null); setSource(null); setOverview(null); setFocus(null);
-        setRoot(await api.openProject(paths[0]));
-        setStatus(await api.status());
-      } else {
-        await api.watchProjects(paths);
-      }
+      const project = await api.openProject(path);
+      setInspectors({}); setOverview(null); setStatus(null); setFocus(null);
+      if (graph) setTab("graph");
+      setRoot(project);
       refreshRecents();
     } catch (e) { fail(e); }
+    finally { opening.current = false; }
   };
 
   const addWatchedRepos = async (explicitPaths?: string[]) => {
@@ -133,9 +123,8 @@ export default function App() {
   const close = async () => {
     try {
       await api.closeProject();
-      selection.current += 1;
       setRemovingRoot(null);
-      setRoot(null); setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+      setRoot(null); setOverview(null); setStatus(null); setInspectors({}); setFocus(null);
       refreshRecents();
     }
     catch (e) { fail(e); }
@@ -148,8 +137,7 @@ export default function App() {
       const res = await api.removeProject(targetRoot);
       setRemovingRoot(null);
       if (res.closed_active || root === targetRoot) {
-        selection.current += 1;
-        setRoot(null); setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+        setRoot(null); setOverview(null); setStatus(null); setInspectors({}); setFocus(null);
       }
       setRecent(await api.recentProjects());
     } catch (e) { fail(e); }
@@ -174,45 +162,44 @@ export default function App() {
   const phase = status?.phase;
   useEffect(() => {
     if (!root || cleaning) return;
-    const busy = isBusyPhase(phase);
     let active = true;
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
+      let delay = 1600;
       try {
         const next = await api.status();
         if (!active) return;
+        if (isBusyPhase(next.phase)) delay = 400;
         setStatus(next);
         if (next.phase === "ready") {
           const nextOverview = await api.overview();
-          if (active) setOverview((current) => current?.revision === nextOverview.revision ? current : nextOverview);
+          if (active && nextOverview.root === root) setOverview((current) => current?.revision === nextOverview.revision ? current : nextOverview);
         }
       } catch (e) { if (active) fail(e); }
+      finally { if (active) timer = setTimeout(poll, delay); }
     };
     void poll();
-    const t = setInterval(poll, busy ? 400 : 1600);
-    return () => { active = false; clearInterval(t); };
-  }, [root, phase, fail, cleaning]);
+    return () => { active = false; clearTimeout(timer); };
+  }, [root, fail, cleaning]);
 
-  const select = useCallback(async (n: T.GraphNode) => {
-    const request = ++selection.current;
-    setSel(n);
-    setRelationship(null);
-    setSource(null);
-    if (n.kind === "module") return;
+  // Each response may only update the inspector that requested this source.
+  const inspect = async (item: Inspector, span?: T.Span) => {
+    if (!root) return;
+    const entry = { ...item, revision: overview?.revision };
+    setInspectors(prev => ({ ...prev, [tab]: entry }));
+    if (!span || entry.sel?.kind === "module") return;
+    const finish = (patch: Inspector) => setInspectors(prev => prev[tab] === entry
+      ? { ...prev, [tab]: { ...entry, ...patch } } : prev);
     try {
-      const next = await api.source(n.span.path, n.span.start_line, n.kind === "file" ? undefined : n.span.end_line);
-      if (request === selection.current) setSource(next);
-    } catch (e) { if (request === selection.current) fail(e); }
-  }, [fail]);
-
-  const selectEdge = useCallback(async (edge: T.GraphEdge) => {
-    const request = ++selection.current;
-    setSel(null); setSource(null); setRelationship(edge);
+      const end = entry.sel?.kind === "file" ? undefined : span.end_line;
+      finish({ source: await api.source(root, span.path, span.start_line, end) });
+    } catch (e) { finish({ error: errMsg(e) }); }
+  };
+  const select = (node: T.GraphNode) => void inspect({ sel: node }, node.span);
+  const selectEdge = (edge: T.GraphEdge) => {
     const { path, start_line, end_line } = edge.evidence;
-    try {
-      const next = await api.source(path, Math.max(1, start_line - 2), end_line + 3);
-      if (request === selection.current) setSource(next);
-    } catch (e) { if (request === selection.current) fail(e); }
-  }, [fail]);
+    void inspect({ relationship: edge }, { path, start_line: Math.max(1, start_line - 2), end_line: end_line + 3 });
+  };
 
   const pct = status && status.total > 0 ? Math.min(100, (status.current / status.total) * 100) : 0;
   const busy = isBusyPhase(phase);
@@ -301,7 +288,9 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
-            <ProjectMemory key={root} project={root} onError={fail} onRestore={() => setMemoryRevision(n => n + 1)} />
+            <ProjectMemory key={root} project={root} onError={fail} onRestore={() => {
+              setInspectors({}); setMemoryRevision(n => n + 1);
+            }} />
             <button className="wide" disabled={removing} onClick={() => {
               setRemovingRoot(null); setCleanupNotice(""); setCleaning(true);
             }}>Manage project data…</button>
@@ -387,7 +376,7 @@ export default function App() {
                           ) : (
                             <button onClick={() => void triggerRepoIndex(r.root)}>{r.indexed ? "Update" : "Index"}</button>
                           )}
-                          <button className="primary" onClick={() => void open(r.root)}>Open graph</button>
+                          <button className="primary" onClick={() => void open(r.root, true)}>Open graph</button>
                         </div>
                       </div>
                     </div>
@@ -403,24 +392,21 @@ export default function App() {
             {phase !== "ready" && !busy && !overview && <div className="notice">Index the project to explore its graph.</div>}
             <div className="content">
               <div className="panel">
-                {tab === "graph" && <GraphTab ready={phase === "ready" || overview !== null} overview={overview} dark={theme === "dark"} focus={focus} onSelect={select} onEdge={selectEdge} onError={fail} />}
-                {tab === "search" && <SearchTab key={memoryRevision} onPick={select} onError={fail} />}
-                {tab === "context" && <ContextTab key={memoryRevision} onError={fail} onPick={select} />}
+                <GraphTab key={JSON.stringify([root, memoryRevision])} root={root} visible={tab === "graph"} overview={overview} dark={theme === "dark"} focus={focus}
+                  selected={sel?.id} onSelect={select} onEdge={selectEdge} />
+                {(["search", "context"] as const).map(mode => (
+                  <QueryPane key={JSON.stringify([root, memoryRevision, mode])} mode={mode} root={root}
+                    active={tab === mode} revision={overview?.revision} selected={inspectors[mode]?.sel?.id} onPick={select} />
+                ))}
                 {tab === "changes" && <ChangesTab key={overview?.revision} onError={fail} />}
                 {tab === "metrics" && <MetricsTab key={overview?.revision} onError={fail} />}
                 {tab === "memory" && root && <MemoryTab key={root+memoryRevision} project={root} revision={overview?.revision} restored={memoryRevision}
-                  onSource={async ({path,start_line,end_line}) => {
-                    const request = ++selection.current;
-                    setSel(null); setRelationship(null); setSource(null);
-                    try {
-                      const result = await api.source(path, start_line, end_line);
-                      if (request === selection.current) setSource(result);
-                    } catch (e) { if (request === selection.current) fail(e); }
-                  }} />}
+                  onSource={span => inspect({}, span)} />}
               </div>
-              {(sel || relationship || source) && (
+              {(sel || relationship || source || sourceError) && (
                 <aside className="detail">
-                  <button className="x" onClick={() => { selection.current += 1; setSel(null); setRelationship(null); setSource(null); }} aria-label="Close inspector">×</button>
+                  <button className="x" onClick={() => setInspectors(prev => ({ ...prev, [tab]: undefined }))} aria-label="Close inspector">×</button>
+                  {sourceError && <p role="alert">{sourceError}</p>}
                   {sel && <><h3>{sel.name}</h3>
                     <p className="muted">{sel.kind} · {sel.language}<br />{sel.span.path}:{sel.span.start_line}-{sel.span.end_line}</p>
                     <div className="row">
@@ -431,7 +417,9 @@ export default function App() {
                     </div></>}
                   {relationship && <><h3>{relationship.kind}</h3><p>{relationship.reason}</p>
                     <p className="muted">{relationship.confidence} · {relationship.evidence.path}:{relationship.evidence.start_line}</p></>}
-                  {source?.stale && <div className="notice">Source changed since last index.</div>}
+                  {source && overview && inspectors[tab]?.revision !== overview.revision
+                    ? <div className="notice">Index changed. Select the symbol again to reload the source.</div>
+                    : source?.stale && <div className="notice">Source changed since last index.</div>}
                   {source && <pre className="code"><code>{source.text.split("\n").map((l, i) =>
                     <span className="code-line" key={i}><span className="ln">{source.start_line + i}</span>{highlight(l, source.language)}</span>)}</code></pre>}
                 </aside>
@@ -443,8 +431,7 @@ export default function App() {
       {root && cleaning && <CleanupDialog project={root} close={result=>{
         setCleaning(false);
         if (!result) return;
-        selection.current++;
-        setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+        setOverview(null); setStatus(null); setInspectors({}); setFocus(null);
         setError(null); setTab("graph"); setMemoryRevision(n=>n+1);
         if (result.removed) setRoot(null);
         setCleanupNotice([result.backup ? "Data deleted. Memory backup · "+result.backup : "Index cleared.",
@@ -580,33 +567,48 @@ function GuideInstaller({ project, onError, onOpenConnect }: { project: string; 
   </div>;
 }
 
-function GraphTab({ ready, overview, dark, focus, onSelect, onEdge, onError }: {
-  ready: boolean; overview: T.Overview | null; dark: boolean;
+function GraphTab({ root, visible, overview, dark, focus, selected, onSelect, onEdge }: {
+  root: string; visible: boolean; overview: T.Overview | null; dark: boolean; selected?: string;
   focus: { id: string; kind: T.GraphKind } | null;
-  onSelect: (n: T.GraphNode) => void; onEdge: (e: T.GraphEdge) => void; onError: (e: unknown) => void;
+  onSelect: (n: T.GraphNode) => void; onEdge: (e: T.GraphEdge) => void;
 }) {
   const [req, setReq] = useState<T.GraphRequest>({
-    kind: focus?.kind ?? "architecture", center: focus?.id, depth: 1, limit: 180,
+    kind: focus?.kind ?? "architecture", center: focus?.id,
   });
   const [filter, setFilter] = useState("");
+  const [depth, setDepth] = useState("1");
+  const [limit, setLimit] = useState("180");
+  const valid = validNumber(depth, 1, 4, 1) && validNumber(limit, 10, 500, 10);
+  const [failure, setFailure] = useState("");
+  const last = useRef<{ key: string }>();
   const [data, setData] = useState<T.GraphData | null>(null);
   const [loading, setLoading] = useState(false);
   const langs = useMemo(() => Object.keys(overview?.languages ?? {}), [overview]);
   const set = (p: Partial<T.GraphRequest>) => setReq((r) => ({ ...r, ...p }));
   useEffect(() => {
-    if (focus) setReq((current) => ({ ...current, kind: focus.kind, center: focus.id }));
+    if (focus) setReq((current) => ({ ...current, kind: focus.kind, center: focus.id, query: undefined }));
   }, [focus]);
 
   useEffect(() => {
-    if (!ready) return;
-    let active = true;
-    setLoading(true);
-    api.graph(req).then((graph) => { if (active) setData(graph); })
-      .catch((e) => { if (active) onError(e); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [ready, req, overview?.revision, onError]);
+    if (!visible || !overview || !valid) return;
+    const options = { ...req, depth: Number(depth), limit: Number(limit) };
+    const key = JSON.stringify([root, overview.revision, options]);
+    if (key === last.current?.key) return;
+    const timer = setTimeout(() => {
+      const request = { key };
+      last.current = request;
+      setLoading(true);
+      setFailure("");
+      api.graph(root, options).then(graph => {
+        if (last.current === request) setData(graph);
+      }).catch(e => {
+        if (last.current === request) { setFailure(errMsg(e)); last.current = undefined; setLoading(false); }
+      }).finally(() => { if (last.current === request) setLoading(false); });
+    }, last.current ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [visible, root, overview, req, valid, depth, limit]);
 
+  if (!visible) return null;
   return (
     <div className="graphtab">
       <div className="toolbar">
@@ -624,18 +626,20 @@ function GraphTab({ ready, overview, dark, focus, onSelect, onEdge, onError }: {
           <option value="">No groups</option><option value="module">By module</option>
           <option value="directory">By directory</option><option value="language">By language</option>
         </select>
-        <label>Depth <input type="number" min={1} max={4} value={req.depth ?? 1} onChange={(e) => set({ depth: +e.target.value })} /></label>
-        <label>Limit <input type="number" min={10} max={500} step={10} value={req.limit ?? 180} onChange={(e) => set({ limit: +e.target.value })} /></label>
+        <label>Depth <input type="number" required min={1} max={4} value={depth} onChange={e => setDepth(e.target.value)} /></label>
+        <label>Limit <input type="number" required min={10} max={500} step={10} value={limit} onChange={e => setLimit(e.target.value)} /></label>
         <input className="grow" aria-label="Graph search" placeholder="Find in graph…" value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && set({ query: filter.trim() || undefined, center: undefined })} />
+          onKeyDown={(e) => valid && e.key === "Enter" && set({ query: filter.trim() || undefined, center: undefined })} />
         {req.center && <button onClick={() => set({ center: undefined })}>Clear focus</button>}
       </div>
+      {!valid && <div className="notice">Depth must be 1–4. Limit must be 10–500 in steps of 10.</div>}
+      {failure && <div role="alert" className="error">{failure}<button disabled={!valid} onClick={() => set({})}>Retry</button></div>}
       <div className="graphwrap">
         {loading && <div className="overlay">Loading…</div>}
         {data && data.nodes.length === 0 && !loading && <div className="overlay">No nodes for this view.</div>}
         <Suspense fallback={<div className="overlay">Loading graph…</div>}>
-          <GraphView data={data} dark={dark} onSelect={onSelect} onExpand={(n) => set({ center: n.id })} onEdge={onEdge} />
+          <GraphView data={data} selected={selected} dark={dark} onSelect={onSelect} onExpand={(n) => set({ center: n.id })} onEdge={onEdge} />
         </Suspense>
         {data && <div className="legend">
           {data.nodes.length} nodes · {data.edges.length} edges
@@ -649,53 +653,6 @@ function GraphTab({ ready, overview, dark, focus, onSelect, onEdge, onError }: {
           <span className="muted"> — click: source, double-click: focus</span>
         </div>}
       </div>
-    </div>
-  );
-}
-
-function SearchTab({ onPick, onError }: { onPick: (n: T.GraphNode) => void; onError: (e: unknown) => void }) {
-  const [q, setQ] = useState("");
-  const [hits, setHits] = useState<T.SearchHit[] | null>(null);
-  const go = () => q.trim() && api.search(q.trim()).then(setHits).catch(onError);
-  return (
-    <div className="scroll">
-      <div className="toolbar"><input className="grow" autoFocus placeholder="Search symbols and files…" value={q}
-        onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} /><button className="primary" onClick={go}>Search</button></div>
-      {hits?.length === 0 && <p className="muted pad">No results.</p>}
-      {hits?.map((h) => (
-        <button key={h.node.id} className="hit" onClick={() => onPick({ ...h.node, span: h.evidence })}>
-          <b>{h.node.name}</b><span className="tag">{h.node.kind}</span><span className="muted">{h.evidence.path}:{h.evidence.start_line}</span>
-          <code>{h.snippet}</code><em>{h.reason}</em>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function ContextTab({ onError, onPick }: { onError: (e: unknown) => void; onPick: (node: T.GraphNode) => void }) {
-  const [q, setQ] = useState("");
-  const [max, setMax] = useState(1200);
-  const [res, setRes] = useState<T.ContextResult | null>(null);
-  const go = () => q.trim() && api.context(q.trim(), max).then(setRes).catch(onError);
-  return (
-    <div className="scroll">
-      <div className="toolbar">
-        <input className="grow" placeholder="Describe the task or symptom (any language)…" value={q}
-          onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} />
-        <label>BPE budget <input type="number" min={250} step={250} value={max} onChange={(e) => setMax(+e.target.value)} /></label>
-        <button className="primary" onClick={go}>Build</button>
-        {res?.acf && <button onClick={() => navigator.clipboard.writeText(res.acf!).catch(onError)}>Copy ACF</button>}
-        {res && <button onClick={() => navigator.clipboard.writeText(JSON.stringify(res, null, 2)).catch(onError)}>Copy JSON</button>}
-      </div>
-      {res && <div className="pad">
-        {res.stale && <div className="notice">Index is stale; results may be outdated.</div>}
-        <p className="muted">{res.estimated_tokens}/{res.max_tokens} BPE tokens ({res.level ?? "L2"} ACF) · {res.hits.length} targets · rev {res.revision} · {date(res.indexed_at)}</p>
-        {res.acf && <details open><summary><b>Compact Agent Payload (ACF)</b></summary><pre className="code"><code>{res.acf}</code></pre></details>}
-        {res.hits.map((hit) => <button key={hit.node.id} className="hit" onClick={() => onPick({ ...hit.node, span: hit.evidence })}>
-          <b>{hit.node.name}</b><span className="tag">{hit.evidence.path}:{hit.evidence.start_line}</span>
-          <code>{hit.snippet}</code><em>{hit.reason}</em>
-        </button>)}
-      </div>}
     </div>
   );
 }

@@ -140,6 +140,12 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .legend details { margin-top: 6px; }
 .legend ul { max-height: 158px; overflow-y: auto; margin-bottom: 4px; }
 .scroll { overflow: auto; flex: 1; }
+.query-pane { overflow-wrap: anywhere; }
+.query-pane input[type="number"] { width: 100px; }
+.toolbar input:invalid { border-color: var(--err); }
+.query-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.manual-copy { display: block; width: 100%; color: inherit; }
+.hit[aria-pressed="true"] { background: var(--surface2); box-shadow: inset 3px 0 var(--accent); }
 .hit { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: none; padding: 10px 14px; }
 .hit:hover { background: var(--surface2); } .hit code { display: block; color: var(--muted); margin-top: 4px; white-space: pre-wrap; } .hit em { font-size: 11px; color: var(--accent); }
 .tag { margin: 0 8px; background: var(--surface2); border-radius: 4px; padding: 1px 6px; font-size: 11px; }

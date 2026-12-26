@@ -9,6 +9,7 @@ const KIND_COLORS: Record<string, string> = {
 const colorFor = (k: string) => KIND_COLORS[k] ?? "#7a8699";
 
 interface Props {
+  selected?: string;
   data: GraphData | null;
   dark: boolean;
   onSelect: (n: GraphNode) => void;
@@ -16,7 +17,7 @@ interface Props {
   onEdge: (e: GraphEdge) => void;
 }
 
-export default function GraphView({ data, dark, onSelect, onExpand, onEdge }: Props) {
+export default function GraphView({ data, selected, dark, onSelect, onExpand, onEdge }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | null>(null);
   const cbs = useRef({ onSelect, onExpand, onEdge });
@@ -98,6 +99,13 @@ export default function GraphView({ data, dark, onSelect, onExpand, onEdge }: Pr
     });
     c.layout({ name: "cose", animate: false, nodeRepulsion: () => 9000, idealEdgeLength: () => 70, fit: true, padding: 30 }).run();
   }, [data]);
+
+  useEffect(() => {
+    const c = cy.current;
+    if (!c) return;
+    c.nodes(":selected").unselect();
+    if (selected) c.getElementById(selected).select();
+  }, [data, selected]);
 
   return <div className="graph" ref={host} />;
 }

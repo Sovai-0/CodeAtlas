@@ -43,12 +43,12 @@ export const api = {
   openMemoryFolder: () => invoke<void>("open_memory_folder"),
   projectIgnore: (apply?: string) =>
     invoke<{ path: string; diff: string; token: string }>("project_ignore", { apply }),
-  graph: (req: T.GraphRequest) => invoke<T.GraphData>("project_graph", { ...req }),
-  search: (query: string, limit = 30) => invoke<T.SearchHit[]>("project_search", { query, limit }),
-  source: (path: string, startLine?: number, endLine?: number) =>
-    invoke<T.SourceResult>("project_source", { path, startLine, endLine }),
-  context: (query: string, maxTokens?: number) =>
-    invoke<T.ContextResult>("project_context", { query, maxTokens }),
+  graph: (project: string, req: T.GraphRequest) => invoke<T.GraphData>("project_graph", { project, ...req }),
+  search: (project: string, query: string, limit = 30) => invoke<T.SearchHit[]>("project_search", { project, query, limit }),
+  source: (project: string, path: string, startLine?: number, endLine?: number) =>
+    invoke<T.SourceResult>("project_source", { project, path, startLine, endLine }),
+  context: (project: string, query: string, maxTokens: number) =>
+    invoke<T.ContextResult>("project_context", { project, query, maxTokens }),
   changes: (limit = 20) => invoke<T.ChangeEntry[]>("project_changes", { limit }),
   metrics: () => invoke<T.Metrics>("project_metrics"),
   pickRoots: async (): Promise<string[]> => {

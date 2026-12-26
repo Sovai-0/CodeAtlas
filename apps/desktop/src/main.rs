@@ -1078,10 +1078,28 @@ async fn project_overview(workspace: State<'_, Workspace>) -> AppResult<Value> {
     with_project(workspace, atlas_core::overview).await
 }
 
+fn check_query_root(root: &Path, project: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        root == Path::new(project),
+        "Project changed. Run the query again."
+    );
+    Ok(())
+}
+
+fn desktop_budget(value: Option<usize>) -> anyhow::Result<usize> {
+    let budget = value.unwrap_or(1_200);
+    anyhow::ensure!(
+        (250..=100_000).contains(&budget) && budget % 50 == 0,
+        "Invalid Desktop BPE budget"
+    );
+    Ok(budget)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn project_graph(
     workspace: State<'_, Workspace>,
+    project: String,
     kind: String,
     center: Option<String>,
     depth: Option<usize>,
@@ -1101,16 +1119,22 @@ async fn project_graph(
         confidence,
         group,
     };
-    with_project(workspace, move |root| atlas_core::graph(root, options)).await
+    with_project(workspace, move |root| {
+        check_query_root(root, &project)?;
+        atlas_core::graph(root, options)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn project_search(
     workspace: State<'_, Workspace>,
+    project: String,
     query: String,
     limit: Option<usize>,
 ) -> AppResult<Value> {
     with_project(workspace, move |root| {
+        check_query_root(root, &project)?;
         atlas_core::search(root, &query, limit.unwrap_or(30))
     })
     .await
@@ -1119,11 +1143,13 @@ async fn project_search(
 #[tauri::command]
 async fn project_source(
     workspace: State<'_, Workspace>,
+    project: String,
     path: String,
     start_line: Option<u32>,
     end_line: Option<u32>,
 ) -> AppResult<Value> {
     with_project(workspace, move |root| {
+        check_query_root(root, &project)?;
         atlas_core::source(root, &path, start_line, end_line)
     })
     .await
@@ -1132,11 +1158,13 @@ async fn project_source(
 #[tauri::command]
 async fn project_context(
     workspace: State<'_, Workspace>,
+    project: String,
     query: String,
     max_tokens: Option<usize>,
 ) -> AppResult<Value> {
     with_project(workspace, move |root| {
-        atlas_core::context(root, &query, max_tokens.unwrap_or(1_500))
+        check_query_root(root, &project)?;
+        atlas_core::context(root, &query, desktop_budget(max_tokens)?)
     })
     .await
 }
@@ -1295,6 +1323,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_query_scope_and_budget() {
+        assert!(check_query_root(Path::new("one"), "one").is_ok());
+        assert!(check_query_root(Path::new("one"), "two").is_err());
+        assert_eq!(desktop_budget(None).unwrap(), 1200);
+        for n in [250, 1200, 100_000] {
+            assert_eq!(desktop_budget(Some(n)).unwrap(), n);
+        }
+        for n in [0, 1, 249, 275, 100_050] {
+            assert!(desktop_budget(Some(n)).is_err());
+        }
+    }
 
     fn test_workspace(base: &Path) -> Workspace {
         let recents_path = base.join("projects.json");

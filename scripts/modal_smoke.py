@@ -382,6 +382,7 @@ def check(page):
 
 
 def main():
+    import tabs_smoke
     dist = Path(__file__).resolve().parents[1] / "ui" / "dist"
     handler = partial(SimpleHTTPRequestHandler, directory=str(dist))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -394,6 +395,8 @@ def main():
             check_activity(page)
             check(page)
             print("Connection dialog smoke tests passed.")
+            tabs = browser.new_page(locale="en-US")
+            tabs_smoke.check(tabs, page.url, BRIDGE)
         finally:
             browser.close()
             server.shutdown()

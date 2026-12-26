@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from "react";
+import { api, errMsg } from "./api";
+import type { ContextResult, GraphNode, SearchHit } from "./types";
+
+export function validNumber(raw: string, min: number, max: number, step: number) {
+  const n = Number(raw);
+  return /^\d+$/.test(raw) && n >= min && n <= max && (n - min) % step === 0;
+}
+
+type Request = { id: number; project: string; query: string; budget?: number; revision?: number };
+type Result = Request & { hits: SearchHit[]; context?: ContextResult };
+type Props = {
+  mode: "search" | "context"; root: string; active: boolean; revision?: number;
+  selected?: string; onPick: (node: GraphNode) => void;
+};
+
+function CopyResult({ result }: { result: ContextResult }) {
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [manual, setManual] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 2000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  async function copy(format: "ACF" | "JSON") {
+    const text = format === "ACF" ? result.acf : JSON.stringify(result, null, 2);
+    if (!text || pending) return;
+    setPending(true);
+    setNotice("");
+    setManual("");
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(navigator.language.startsWith("ru") ? "Скопировано" : "Copied");
+    } catch {
+      setManual(text);
+    } finally { setPending(false); }
+  }
+  return <>
+    <div className="query-actions">
+      {result.acf && <button disabled={pending} onClick={() => void copy("ACF")}>Copy ACF</button>}
+      <button disabled={pending} onClick={() => void copy("JSON")}>Copy JSON</button>
+      <span role="status">{pending ? "Copying…" : notice}</span>
+    </div>
+    {manual && <label>Clipboard unavailable. Select and copy manually.
+      <textarea className="code manual-copy" readOnly rows={5} value={manual} onFocus={e => e.target.select()} />
+    </label>}
+  </>;
+}
+
+// One mounted pane per mode and project. Hiding it preserves scroll and pending work.
+export function QueryPane({ mode, root, active, revision, selected, onPick }: Props) {
+  const build = mode === "context";
+  const [text, setText] = useState("");
+  const [budget, setBudget] = useState("1200");
+  const [result, setResult] = useState<Result>();
+  const [failure, setFailure] = useState<{ request: Request; message: string }>();
+  const [pending, setPending] = useState<Request>();
+  const latest = useRef<Request>();
+  const sequence = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active) input.current?.focus({ preventScroll: true });
+  }, [active]);
+
+  const valid = !build || validNumber(budget, 250, 100000, 50);
+  const query = text.trim();
+  const limit = build ? Number(budget) : undefined;
+  const matches = (r?: Request) => r?.query === query && r.budget === limit;
+  const disabled = !valid || !query || matches(pending);
+
+  async function run() {
+    if (disabled || matches(latest.current)) return;
+    const request = { id: ++sequence.current, project: root, query, budget: limit, revision };
+    latest.current = request;
+    setPending(request);
+    setFailure(undefined);
+    try {
+      const response = build ? await api.context(root, query, Number(budget)) : await api.search(root, query);
+      if (latest.current?.id !== request.id) return;
+      setResult(Array.isArray(response)
+        ? { ...request, hits: response }
+        : { ...request, hits: response.hits, context: response, revision: response.revision });
+      if (scroll.current) scroll.current.scrollTop = 0;
+    } catch (e) {
+      if (latest.current?.id === request.id) setFailure({ request, message: errMsg(e) });
+    } finally {
+      if (latest.current?.id === request.id) {
+        latest.current = undefined;
+        setPending(undefined);
+      }
+    }
+  }
+
+  const shown = result?.project === root ? result : undefined;
+  const context = shown?.context;
+  const stale = context?.stale || (shown && revision !== undefined && shown.revision !== revision);
+  const action = failure && matches(failure.request) ? "Retry" :
+    stale && matches(shown) ? "Refresh" : build ? "Build" : "Search";
+  return <div className="scroll query-pane" hidden={!active} ref={scroll} aria-label={mode}>
+    <form className="toolbar" onSubmit={e => { e.preventDefault(); void run(); }}>
+      <input ref={input} className="grow" aria-label={build ? "Context task" : "Search query"}
+        placeholder={build ? "Describe the task or symptom (any language)…" : "Search symbols and files…"}
+        autoComplete="off" value={text} onChange={e => setText(e.target.value)} />
+      {build && <label>BPE budget <input type="number" min={250} max={100000} step={50} required
+        value={budget} onChange={e => setBudget(e.target.value)} /></label>}
+      <button type="submit" className="primary" disabled={disabled}>{action}</button>
+    </form>
+    {!valid && <div className="notice">Use a budget from 250 to 100,000 in steps of 50.</div>}
+    {pending && <div role="status" className="notice">{build ? "Building" : "Searching"} “{pending.query}”…</div>}
+    {failure && <div role="alert" className="error">“{failure.request.query}” · {failure.message}</div>}
+    {shown && <>
+      <div className="pad">
+        <strong>Results for “{shown.query}”</strong>
+        {!matches(shown) && <span className="tag">Earlier input</span>}
+        {shown.revision !== undefined && <span className="muted"> · rev {shown.revision}</span>}
+        {stale && <div className="notice">Index changed. Refresh this result before using it.{" "}
+          {!matches(shown) && <button onClick={() => {
+            setText(shown.query);
+            if (shown.budget !== undefined) setBudget(String(shown.budget));
+          }}>Restore input</button>}
+        </div>}
+        {context && <>
+          <p className="muted">{context.estimated_tokens}/{context.max_tokens} BPE tokens ({context.level ?? "L2"} ACF) · {context.hits.length} targets · {new Date(context.indexed_at * 1000).toLocaleString()}</p>
+          <CopyResult key={shown.id} result={context} />
+          {context.acf && <details open><summary><b>Compact Agent Payload (ACF)</b></summary>
+            <pre className="code"><code>{context.acf}</code></pre></details>}
+        </>}
+        {!shown.hits.length && <p>No results.</p>}
+      </div>
+      {shown.hits.map(h => <button key={h.node.id} className="hit" aria-pressed={h.node.id === selected}
+        onClick={() => onPick({ ...h.node, span: h.evidence })}>
+        <b>{h.node.name}</b><span className="tag">{h.node.kind}</span>
+        <span className="muted">{h.evidence.path}:{h.evidence.start_line}</span>
+        <code>{h.snippet}</code><em>{h.reason}</em>
+      </button>)}
+    </>}
+  </div>;
+}
