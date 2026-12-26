@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cleanup;
-mod mcp_check;
+use atlas_core::setup::mcp_check;
 
 use atlas_core::setup::{update_registered_projects, RegisteredProject as ProjectEntry};
 use atlas_core::{Config, GraphOptions, IndexJob, Progress};

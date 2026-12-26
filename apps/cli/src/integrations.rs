@@ -2,7 +2,8 @@ use super::*;
 use anyhow::ensure;
 use atlas_core::setup::{self, changes, AgentClient};
 
-pub(super) fn run(args: &Args, fmt: &str, acf: bool) -> Result<()> {
+pub(super) fn run(args: &Args, fmt: &str, acf: bool, summary: bool) -> Result<()> {
+    let start = std::time::Instant::now();
     let binary = setup::resolve_cli_binary();
     let mut overview = setup::setup_overview()?;
     let mut jobs = Vec::new();
@@ -10,6 +11,7 @@ pub(super) fn run(args: &Args, fmt: &str, acf: bool) -> Result<()> {
     let mut uninstall = false;
     let (remove, dry, selection, global, local, path, apply) = match &args.command {
         Command::Setup {
+            verify: false,
             client,
             dry_run,
             global_guide,
@@ -177,7 +179,31 @@ pub(super) fn run(args: &Args, fmt: &str, acf: bool) -> Result<()> {
     };
     status.updated = reports.iter().any(|r| r.kind == "path" && r.updated);
     let hint=uninstall.then_some("Retain project data. Disconnect reviewed entries separately, stop Desktop and MCP, then use the OS uninstaller or remove the portable folder.");
-    if acf {
+    if summary {
+        let mut text = format!(
+            "Setup{} · {} · {} ms\n",
+            if dry { " preview" } else { "" },
+            binary.display(),
+            start.elapsed().as_millis()
+        );
+        for p in &reports {
+            text.push_str(&format!(
+                "{} {} [{}] {}\n{}\n",
+                p.kind, p.target, p.action, p.path, p.diff
+            ));
+        }
+        for e in &errors {
+            text.push_str(&format!("! {e}\n"));
+        }
+        text.push_str(if reports.is_empty() {
+            "Next: select a client with --client codex"
+        } else if dry {
+            "Next: use --format json for review tokens, then --apply TOKEN"
+        } else {
+            "Next: run codeatlas setup --verify with the same --client selection"
+        });
+        print_raw(&text)?;
+    } else if acf {
         let op = if uninstall {
             "uninstall"
         } else if remove {

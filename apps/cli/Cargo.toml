@@ -7,6 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 atlas-contract.workspace = true
 atlas-core.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
 rmcp = { version = "3", features = ["transport-io"] }
 serde.workspace = true

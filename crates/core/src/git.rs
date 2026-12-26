@@ -193,8 +193,8 @@ pub(crate) fn initialize(root: &Path) -> Result<Option<String>> {
 
 #[derive(Serialize)]
 pub struct MemoryStatus {
-    mode: &'static str,
-    path: PathBuf,
+    pub mode: &'static str,
+    pub path: PathBuf,
     pub status: &'static str,
     pub tracked: usize,
     pub available: usize,

@@ -1,3 +1,4 @@
+mod diagnostics;
 mod integrations;
 mod mcp;
 
@@ -22,47 +23,74 @@ struct Args {
     /// auto-detect the indexed workspace per chat.
     #[arg(long, global = true)]
     project: Option<PathBuf>,
-    /// Output format: "json" (compact JSON) or "acf" (Atlas Compact Format text) or "pretty"
-    #[arg(long, global = true, default_value = "json")]
-    format: String,
+    /// json (pipe default), pretty (indented JSON), acf/text (compact where supported).
+    /// Terminal summaries for index, update, stats and setup unless specified.
+    #[arg(long, global = true)]
+    format: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show the selected directory, last index revision and memory policy without updating.
+    #[command(after_help = "Example: codeatlas status --project .")]
+    Status,
+    /// Check the CLI, model files, index and client settings without repairing them.
+    #[command(after_help = "Example: codeatlas doctor --format pretty")]
+    Doctor {
+        /// Create and remove one temporary file to test directory access.
+        #[arg(long)]
+        test_write: bool,
+    },
+    /// Build or refresh the index and register this project with Desktop.
+    #[command(after_help = "Example: codeatlas index --project .")]
     Index {
+        /// Rebuild instead of reusing unchanged files.
         #[arg(long)]
         rebuild: bool,
     },
+    /// Incrementally refresh the index without registering the project.
+    #[command(after_help = "Example: codeatlas update --project .")]
     Update,
     /// Preview the optional project .gitignore rule for build tools.
+    #[command(after_help = "Example: codeatlas git-ignore")]
     GitIgnore {
         /// Apply the preview using its token.
         #[arg(long)]
         apply: Option<String>,
     },
+    /// Write graph and context JSONL files under .codeatlas for external analysis.
+    #[command(after_help = "Example: codeatlas export")]
     Export,
+    /// Show a project overview and graph coverage.
+    #[command(after_help = "Example: codeatlas overview")]
     Overview,
+    /// Find ranked matches without assembling a context pack.
+    #[command(after_help = "Example: codeatlas search main --mode symbol")]
     Search {
+        /// Identifier or natural-language query.
         query: String,
+        /// all (hybrid), symbol or semantic.
         #[arg(long, default_value = "all")]
         mode: String,
         #[arg(long, default_value_t = 15)]
         limit: usize,
     },
-    Symbol {
-        target: String,
-    },
-    Dependencies {
-        target: String,
-    },
-    Callers {
-        target: String,
-    },
-    Callees {
-        target: String,
-    },
+    /// Look up a symbol by name or ID.
+    #[command(after_help = "Example: codeatlas symbol main")]
+    Symbol { target: String },
+    /// List direct dependencies of a target.
+    #[command(after_help = "Example: codeatlas dependencies main")]
+    Dependencies { target: String },
+    /// Find direct callers of a function.
+    #[command(after_help = "Example: codeatlas callers main")]
+    Callers { target: String },
+    /// Find functions called by a target.
+    #[command(after_help = "Example: codeatlas callees main")]
+    Callees { target: String },
+    /// Trace execution from a target across calls.
+    #[command(after_help = "Example: codeatlas flow main --depth 3")]
     Flow {
         target: String,
         #[arg(long, default_value_t = 3)]
@@ -70,68 +98,107 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         limit: usize,
     },
+    /// Find code that may be affected by changing a target.
+    #[command(after_help = "Example: codeatlas impact main --depth 2")]
     Impact {
         target: String,
         #[arg(long, default_value_t = 2)]
         depth: usize,
     },
+    /// Build ranked context with a token budget and optional session history.
+    #[command(after_help = "Example: codeatlas context main --level L2 --format acf")]
     Context {
+        /// Short task description, path or identifier.
         query: String,
+        /// L0 map, L1 targets, L2 graph, L3 slices, L4 full.
         #[arg(long, default_value = "L2")]
         level: String,
+        /// BPE budget by level (450, 750, 1200, 2800, 8000). One coordinate may exceed a tiny positive budget.
         #[arg(long)]
         max_tokens: Option<usize>,
+        /// Persist delivery history under this ID.
         #[arg(long)]
         session: Option<String>,
+        /// Include changes after this revision.
         #[arg(long)]
         since_rev: Option<u64>,
     },
+    /// Compare files and symbols since a revision or a saved session.
+    #[command(after_help = "Example: codeatlas delta --since-rev 1")]
     Delta {
+        /// Explicit base revision, overrides session history. Fallback is the previous revision.
         #[arg(long)]
         since_rev: Option<u64>,
+        /// Use this session's last revision when available.
         #[arg(long)]
         session: Option<String>,
     },
+    /// Read project notes, inspect Git exposure or record a decision, fix, issue or rule.
+    #[command(
+        after_help = "Example: codeatlas memory record --kind decision --title Storage --summary SQLite"
+    )]
     Memory {
+        /// list (read notes), status (Git), record/add (write) or search (rank matches).
         action: String,
+        /// decision (choice), solved_bug (fix), known_issue (open problem), convention (rule).
         #[arg(long, default_value = "decision")]
         kind: String,
+        /// Search text, empty by default.
         #[arg(long)]
         query: Option<String>,
+        /// Note title (default Note).
         #[arg(long)]
         title: Option<String>,
+        /// Note text (default empty).
         #[arg(long)]
         summary: Option<String>,
+        /// Related file or symbol, repeat for multiple anchors.
         #[arg(long)]
         anchor: Vec<String>,
     },
+    /// Manage local tasks and their ownership.
+    #[command(after_help = "Example: codeatlas handoff create --title Review")]
     Handoff {
+        /// list, create, get, claim or complete.
         action: String,
+        /// Existing task ID for get, claim or complete.
         #[arg(long)]
         task_id: Option<String>,
+        /// Task title (default Task).
         #[arg(long)]
         title: Option<String>,
         #[arg(long, default_value = "worker")]
         role: String,
         #[arg(long)]
         goal: Option<String>,
+        /// Repeat for each project path.
         #[arg(long)]
         scope: Vec<String>,
+        /// Agent name (defaults to cli on create).
         #[arg(long)]
         agent: Option<String>,
         #[arg(long)]
         summary: Option<String>,
     },
-    Explain {
-        target: String,
-    },
+    /// Explain an indexed target and its relationships.
+    #[command(after_help = "Example: codeatlas explain main")]
+    Explain { target: String },
+    /// List recent indexing revisions, newest first.
+    #[command(after_help = "Example: codeatlas changes --limit 5")]
     Changes {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+    /// Show index size, counts and latest benchmark metrics.
+    #[command(after_help = "Example: codeatlas stats --format pretty")]
     Stats,
+    /// Run the MCP server over stdio, reserving stdout for JSON-RPC.
+    #[command(after_help = "Example: codeatlas serve --project .")]
     Serve,
+    /// Inspect a graph view around an optional target.
+    #[command(after_help = "Example: codeatlas graph calls --center main")]
     Graph {
+        /// files, dependencies, calls, architecture, dataflow, api, impact or tests.
         kind: String,
         #[arg(long)]
         center: Option<String>,
@@ -140,19 +207,29 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         limit: usize,
     },
+    /// Read a project file or an inclusive line range.
+    #[command(after_help = "Example: codeatlas source src/main.rs --start-line 1 --end-line 20")]
     Source {
+        /// Project-relative path.
         path: String,
+        /// First line (default 1).
         #[arg(long)]
         start_line: Option<u32>,
+        /// Last line inclusive (120 lines by default, at most 500).
         #[arg(long)]
         end_line: Option<u32>,
     },
+    /// Run JSON retrieval cases and save local benchmark metrics.
+    #[command(after_help = "Example: codeatlas benchmark --cases cases.json")]
     Benchmark {
+        /// Path to a JSON array of benchmark cases.
         #[arg(long)]
         cases: PathBuf,
         #[arg(long, default_value_t = 1_500)]
         max_tokens: usize,
     },
+    /// Insert a marked workflow block into project or global instructions.
+    #[command(after_help = "Example: codeatlas install-guide agents --confirm")]
     InstallGuide {
         /// Guide target: `agents` (AGENTS.md), `claude` (CLAUDE.md), `gemini` (GEMINI.md),
         /// or with `--global`: `codex`, `claude`, `opencode`, `gemini`, `detected`, `all`.
@@ -164,8 +241,12 @@ enum Command {
         #[arg(long)]
         global: bool,
     },
-    /// Configure global MCP entries (`codeatlas serve`) for OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, or VS Code
+    /// Configure global MCP entries or verify an existing installation.
+    #[command(after_help = "Example: codeatlas setup --verify --client codex")]
     Setup {
+        /// Check selected configs and the trusted MCP server without installing anything.
+        #[arg(long, conflicts_with_all=["apply","global_guide","add_path","dry_run"])]
+        verify: bool,
         /// Target client: `detected` (default), `all`, `opencode`, `codex`, `claude`, `antigravity`, `cursor`, `windsurf`, `vscode`, `claude-desktop`
         #[arg(long, default_value = "detected")]
         client: String,
@@ -183,7 +264,9 @@ enum Command {
         apply: Option<String>,
     },
     /// Remove only verified CodeAtlas integrations
+    #[command(after_help = "Example: codeatlas disconnect --client codex --dry-run")]
     Disconnect {
+        /// detected, all, opencode, codex, claude, antigravity, cursor, windsurf, vscode or claude-desktop.
         #[arg(long)]
         client: Option<String>,
         /// Global guide ID (codex, claude, gemini, opencode)
@@ -195,6 +278,7 @@ enum Command {
         /// Remove the owned user PATH entry or symlink
         #[arg(long)]
         path: bool,
+        /// Preview removal without writing.
         #[arg(long)]
         dry_run: bool,
         /// Recheck a single dry-run token
@@ -202,11 +286,14 @@ enum Command {
         apply: Option<String>,
     },
     /// Inventory integrations and retained data before uninstalling via the OS
+    #[command(after_help = "Example: codeatlas uninstall --dry-run")]
     Uninstall {
+        /// List affected integrations and retained project data. Required.
         #[arg(long, required = true)]
         dry_run: bool,
     },
     /// Check or add the `codeatlas` CLI binary to your user PATH
+    #[command(after_help = "Example: codeatlas path")]
     Path {
         /// Add `codeatlas` to user PATH (Windows HKCU\Environment\Path or ~/.local/bin/codeatlas symlink)
         #[arg(long)]
@@ -217,7 +304,14 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let fmt = args.format.trim().to_ascii_lowercase();
+    let summary = args.format.is_none() && io::stdout().is_terminal();
+    let fmt = args
+        .format
+        .as_deref()
+        .unwrap_or("json")
+        .trim()
+        .to_ascii_lowercase();
+    let start = std::time::Instant::now();
     let want_acf = fmt == "acf" || fmt == "text";
 
     match &args.command {
@@ -229,8 +323,16 @@ async fn main() -> Result<()> {
                 .transpose()?;
             return mcp::serve(explicit).await;
         }
+        Command::Status | Command::Doctor { .. } | Command::Setup { verify: true, .. } => {
+            return diagnostics::run(&args, &fmt, want_acf || summary);
+        }
         Command::Setup { .. } | Command::Disconnect { .. } | Command::Uninstall { .. } => {
-            return integrations::run(&args, &fmt, want_acf);
+            return integrations::run(
+                &args,
+                &fmt,
+                want_acf,
+                summary && matches!(args.command, Command::Setup { .. }),
+            );
         }
         Command::Path { install } => {
             let cli_bin = atlas_core::setup::resolve_cli_binary();
@@ -267,7 +369,37 @@ async fn main() -> Result<()> {
 
     let root = atlas_core::project_root(args.project.as_deref().unwrap_or(Path::new(".")))?;
 
+    if !atlas_core::has_index(&root)
+        && matches!(
+            args.command,
+            Command::Stats
+                | Command::Source { .. }
+                | Command::Delta { .. }
+                | Command::Search { .. }
+                | Command::Context { .. }
+                | Command::Symbol { .. }
+                | Command::Dependencies { .. }
+                | Command::Callers { .. }
+                | Command::Callees { .. }
+                | Command::Flow { .. }
+                | Command::Impact { .. }
+                | Command::Graph { .. }
+                | Command::Changes { .. }
+                | Command::Explain { .. }
+                | Command::Export
+                | Command::Overview
+                | Command::Benchmark { .. }
+        )
+    {
+        anyhow::bail!("{}", diagnostics::index_hint(&root).1);
+    }
+    let summarize = summary
+        && matches!(
+            args.command,
+            Command::Index { .. } | Command::Update | Command::Stats
+        );
     let output = match args.command {
+        Command::Status | Command::Doctor { .. } => unreachable!("handled above"),
         Command::Serve
         | Command::Setup { .. }
         | Command::Path { .. }
@@ -517,6 +649,9 @@ async fn main() -> Result<()> {
         Command::InstallGuide { global: true, .. } => unreachable!("handled above"),
     };
 
+    if summarize {
+        return diagnostics::summary(&root, &output, start.elapsed().as_millis());
+    }
     print_json_value(&fmt, &output)
 }
 

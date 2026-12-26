@@ -111,6 +111,24 @@ Local ownership receipts live in the application configuration directory under `
 
 `codeatlas uninstall --dry-run` lists integrations and retained data in registered projects. Include `--project DIR` for an extra project. Disconnect desired integrations separately, stop Desktop and MCP, then use the OS uninstaller or remove the portable folder. Project memory and indexes remain.
 
+### CLI diagnostics
+
+Run `codeatlas status --project .` for the selected directory, published revision and UTC date, memory policy and Git visibility. Selection is `explicit` or `cwd`. A missing index produces a command or candidate paths. The CLI never silently switches projects. `auto_update` is the saved preference or null. Live `watcher` state remains `unknown`.
+
+`codeatlas doctor` checks the executable, model files, index header, manifest and client settings. These checks do not load the model or validate every database page. Only `doctor --test-write` creates and removes a temporary file in the index directory (project root if absent). `codeatlas setup --verify --client codex` checks the trusted installation via MCP initialize and tools/list without installing anything. It rejects `--apply`, `--dry-run`, `--global-guide` and `--add-path`. A responding server can offer zero tools to Codex without an indexed workspace. This check cannot confirm real agent activity.
+
+Pipes and redirected files default to one compact JSON result. Interactive terminals show summaries for index, update, stats, setup and diagnostics. Explicit `--format json` or `--format pretty` overrides this. Use `--format acf` for compact text on supported commands. `serve` reserves stdout for MCP. Use `codeatlas COMMAND --help` for examples.
+
+Diagnostics return `ok`, `errors` and `hints`. Exit 0 indicates success, 1 a failed check or runtime error, 2 invalid command-line syntax. Preflight errors may only produce stderr. Optional missing or disabled clients are informational in doctor. Verification requires a recognized configuration and a responding server.
+
+| Field | States |
+|---|---|
+| index.state | present, missing, ambiguous, invalid |
+| model.state | present, missing |
+| write.state | unknown, read_only, writable, error |
+| clients[].state | recognized, missing, disabled, conflict, error |
+| clients[].server.state (when probed) | responding, timeout, error |
+
 ---
 
 ## Manual MCP Configuration Reference

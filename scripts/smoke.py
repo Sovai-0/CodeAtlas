@@ -420,9 +420,12 @@ def verify_setup_and_global_guides(binary):
 
 
 def main():
+    import cli_smoke
     import disconnect_smoke
 
     binary = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as profile:
+        cli_smoke.check(binary, Path(profile))
     with tempfile.TemporaryDirectory() as profile:
         disconnect_smoke.check(binary, Path(profile))
     verify_setup_and_global_guides(binary)

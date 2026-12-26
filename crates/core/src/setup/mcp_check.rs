@@ -1,5 +1,5 @@
+use super::{inspect_client_config, resolve_cli_binary, ConfigState};
 use anyhow::{ensure, Context, Result};
-use atlas_core::setup::{inspect_client_config, resolve_cli_binary, ConfigState};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -39,7 +39,7 @@ pub fn check(root: &Path, client: &str, revision: &str) -> Result<Value> {
     let resolved = config
         .resolved
         .as_ref()
-        .context("CodeAtlas is missing from Desktop PATH")?;
+        .context("CodeAtlas is missing from PATH")?;
     ensure!(
         resolved.canonicalize()? == binary.canonicalize()?,
         "Different CLI installation"
@@ -53,7 +53,7 @@ pub fn check(root: &Path, client: &str, revision: &str) -> Result<Value> {
     }
     let start = Instant::now();
     let codex = client == "codex";
-    let allow_empty = codex && !atlas_core::has_index(root);
+    let allow_empty = codex && !crate::has_index(root);
     let result = probe(command, codex, Duration::from_secs(8))?;
     let elapsed = start.elapsed().as_millis();
     ensure!(current()? == config, "Settings changed. Reload settings.");

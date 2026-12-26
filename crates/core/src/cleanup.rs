@@ -35,7 +35,7 @@ fn directory(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn regular(dir: &Path, name: &str) -> Result<Option<fs::Metadata>> {
+pub(crate) fn regular(dir: &Path, name: &str) -> Result<Option<fs::Metadata>> {
     let path = dir.join(name);
     for ancestor in path.parent().unwrap().ancestors().take_while(|a| *a != dir) {
         match ancestor.symlink_metadata() {

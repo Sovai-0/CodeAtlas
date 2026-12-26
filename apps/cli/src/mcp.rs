@@ -261,7 +261,7 @@ fn skip_discovery_dir(name: &str) -> bool {
 
 /// Breadth-first scan up to `MAX_DISCOVERY_DEPTH` levels below `base` to auto-detect
 /// indexed child repositories inside an umbrella workspace (e.g. `workspace/repos/*`).
-fn discover_child_indexes(base: &Path) -> Vec<PathBuf> {
+pub(super) fn discover_child_indexes(base: &Path) -> Vec<PathBuf> {
     let Ok(base) = atlas_core::project_root(base) else {
         return Vec::new();
     };

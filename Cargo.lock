@@ -714,6 +714,7 @@ dependencies = [
  "anyhow",
  "atlas-contract",
  "atlas-core",
+ "chrono",
  "clap",
  "rmcp",
  "serde",

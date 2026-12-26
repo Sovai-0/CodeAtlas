@@ -11,7 +11,9 @@ use std::{
 };
 
 pub mod changes;
+pub mod diagnostics;
 mod inspection;
+pub mod mcp_check;
 pub use inspection::{ClientConfig, ConfigState};
 
 const APP_IDENTIFIER: &str = "local.codeatlas.desktop";
