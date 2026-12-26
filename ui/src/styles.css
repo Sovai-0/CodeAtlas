@@ -90,7 +90,19 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .error { background: color-mix(in srgb, var(--err) 15%, var(--surface)); border-bottom: 1px solid var(--err); padding: 8px 16px; display: flex; justify-content: space-between; }
 .error button, .x { background: none; border: none; font-size: 18px; padding: 0 6px; }
 .notice { background: color-mix(in srgb, var(--warn) 15%, var(--surface)); padding: 8px 14px; font-size: 12px; margin: 8px 12px 0; border-radius: 8px; }
-.tabs { display: flex; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--border); background: var(--surface); }
+.tabs { display: flex; overflow-x: auto; flex-shrink: 0; gap: 4px; padding: 10px 12px 0; border-bottom: 1px solid var(--border); background: var(--surface); }
+.memory-list article, .memory-form section { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin: 0 0 10px; overflow-wrap: anywhere; }
+.memory-list p, .memory-form p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 7px 0; }
+.memory-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.memory-actions button { max-width: 100%; overflow-wrap: anywhere; }
+.memory-form label { display: grid; gap: 5px; margin-bottom: 10px; }
+.memory-form textarea { resize: vertical; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font: inherit; }
+.memory-form input, .memory-form textarea, .memory-tools > * { min-width: 0; max-width: 100%; }
+.memory-tools input[type="search"] { flex: 1 1 225px; }
+.memory-form .modal-body { padding: 4px; }
+.memory-form footer { justify-content: flex-end; }
+.memory-kind { font-size: 12px; color: var(--accent); font-weight: 600; }
+.memory-review { color: var(--warn); }
 .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; text-transform: capitalize; color: var(--muted); padding: 8px 14px; }
 .tabs button.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .content { flex: 1; display: flex; min-height: 0; }

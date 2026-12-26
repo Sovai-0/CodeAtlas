@@ -33,6 +33,18 @@ window.__TAURI_INTERNALS__ = {
       benchmark:window.sample, agent_benchmark:window.live
     };
     if (cmd === "memory_status") return {status:"outside_git", decisions_ignored:null};
+    if (cmd === "project_memory") {
+      const row = {key:"note:1", kind:"decision", title:"Example decision", details:"",
+        tags:["review"], stale:[], anchors:[], status:"active", summary:"Old text"};
+      if (args.edit) {
+        window.lastEdit = args.edit;
+        if (window.writeError) throw "Index sync failed";
+        row.summary = "Agent text";
+        row.status = "archived";
+      }
+      return {token:args.edit ? "new" : "original", conflict:!!args.edit, rows:[row],
+        indexed:true, boundaries:[], patterns:{}};
+    }
     if (cmd === "plugin:dialog|open") return args.options.directory ? "private" : "backup.json";
     if (cmd === "export_memory") return {count:2,path:"private/copy.json"};
     if (cmd === "preview_memory") return {
@@ -215,6 +227,31 @@ def check(page):
     review.get_by_role("button", name="Choose folder and replace all memory").click()
     expect(review).to_have_count(0)
     assert page.evaluate("restored.choices.exact")
+    page.locator(".tabs").get_by_text("memory", exact=True).click()
+    memory = page.locator(".memory-list")
+    expect(memory).to_contain_text("Unknown")
+    page.get_by_label("Search memory").fill("absent")
+    expect(memory).to_contain_text("No matching records")
+    page.get_by_label("Search memory").fill("review")
+    memory.get_by_text("Edit", exact=True).click()
+    editor = page.locator(".memory-form")
+    draft = editor.locator("[name=summary]")
+    draft.fill("Local draft")
+    page.evaluate("window.writeError = true")
+    editor.get_by_text("Save", exact=True).click()
+    expect(editor).to_contain_text("Index sync failed")
+    expect(draft).to_have_value("Local draft")
+    page.evaluate("window.writeError = false")
+    editor.get_by_text("Save", exact=True).click()
+    expect(editor).to_contain_text("Agent text")
+    expect(draft).to_have_value("Local draft")
+    assert page.evaluate("window.lastEdit[0]") == "original"
+    editor.get_by_text("Cancel", exact=True).click()
+    page.get_by_label("Status", exact=True).select_option("archived")
+    expect(memory).to_contain_text("Agent text")
+    memory.get_by_text("Delete…", exact=True).click()
+    editor.get_by_text("Cancel", exact=True).click()
+    assert page.evaluate("window.lastEdit[1].action") == "edit"
     metrics = page.locator(".tabs").get_by_text("metrics", exact=True)
     metrics.click()
     panel = page.locator(".panel")

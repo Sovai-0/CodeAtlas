@@ -1,4 +1,5 @@
 use super::*;
+use crate::exports;
 use crate::{ContextLevel, ContextSession, IndexJob};
 use std::sync::atomic::AtomicBool;
 
@@ -29,6 +30,7 @@ fn sample() -> Snapshot {
         entries,
         conventions: Conventions {
             rules: vec!["Rule".into()],
+            archived_rules: vec![],
             architecture_boundaries: vec!["Boundary".into()],
             preferred_patterns: BTreeMap::from([("a".into(), "b".into())]),
         },
@@ -41,6 +43,91 @@ fn choices(root: &Path, file: &Path) -> Choices {
         replace: vec![],
         exact: false,
     }
+}
+
+#[test]
+fn editor_conflicts_and_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(
+        root.join("main.py"),
+        "def orbitsignal():\n    return True\n",
+    )?;
+    crate::update(
+        root,
+        IndexJob {
+            cancelled: &AtomicBool::new(false),
+            progress: &|_| {},
+            rebuild: true,
+        },
+    )?;
+    let change = |v: &Value, c: Value| {
+        editor::open(
+            root,
+            Some((
+                v["token"].as_str().unwrap().to_string(),
+                serde_json::from_value(c)?,
+            )),
+        )
+    };
+    let mut draft = json!({"title":"orbitsignal","summary":"original","details":"","kind":"decision","anchors":["orbitsignal"],"tags":["ux"]});
+    let v = change(
+        &editor::open(root, None)?,
+        json!({"action":"create","draft":draft}),
+    )?;
+    let row = &v["rows"][0];
+    let id = row["key"].as_str().unwrap().strip_prefix("note:").unwrap();
+    assert_eq!(row["anchors"][0]["location"]["path"], "main.py");
+    let mut session = ContextSession::default();
+    let mut ask =
+        || session.build_context_pack(root, "orbitsignal", ContextLevel::L2, 2000, None, &[]);
+    assert_eq!(ask()?.memories.len(), 1);
+    assert!(ask()?.repeat_unchanged);
+    let archived = update_status(root, id, "archived")?;
+    let pack = ask()?;
+    assert!(!pack.repeat_unchanged && pack.memories.is_empty());
+    draft["summary"] = json!("draft");
+    let conflict = change(&v, json!({"action":"edit","key":row["key"],"draft":draft}))?;
+    assert_eq!(conflict["conflict"], true);
+    assert_eq!(read_all_entries(root)?, vec![archived.clone()]);
+    let restore = json!({"action":"restore","key":row["key"]});
+    let v = change(&conflict, restore)?;
+    assert_eq!(ask()?.memories[0].entry.anchors, archived.anchors);
+    let v = change(&v, json!({"action":"edit","key":row["key"],"draft":draft}))?;
+    assert_eq!(ask()?.memories[0].entry.summary, "draft");
+    let delete = json!({"action":"delete","key":row["key"],"confirmed":true});
+    assert!(change(&v, delete.clone()).is_err());
+    let v = change(&v, json!({"action":"archive","key":row["key"]}))?;
+    assert!(change(
+        &v,
+        json!({"action":"delete","key":row["key"],"confirmed":false})
+    )
+    .is_err());
+    let v = change(&v, delete)?;
+    assert!(local_entries(root)?.is_empty());
+    draft["kind"] = json!("convention");
+    let v = change(&v, json!({"action":"create","draft":draft}))?;
+    let v = change(&v, json!({"action":"archive","key":v["rows"][0]["key"]}))?;
+    assert!(read_conventions(root)?.rules.is_empty());
+    let folder = tempfile::tempdir()?;
+    save(&Snapshot::local(root)?, folder.path())?;
+    change(&v, json!({"action":"restore","key":v["rows"][0]["key"]}))?;
+    assert_eq!(read_conventions(root)?.rules, ["draft"]);
+    for text in ["second", "third", "fourth", "fifth", "sixth", "seventh"] {
+        add_convention(root, text)?;
+    }
+    let original = read_conventions(root)?;
+    let mut v = editor::open(root, None)?;
+    for (action, i) in [
+        ("archive", 2),
+        ("archive", 6),
+        ("restore", 2),
+        ("restore", 6),
+    ] {
+        v = change(&v, json!({"action":action,"key":v["rows"][i]["key"]}))?;
+    }
+    assert_eq!(original, read_conventions(root)?);
+    Ok(())
 }
 
 #[test]

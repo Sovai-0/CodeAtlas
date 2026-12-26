@@ -8,6 +8,7 @@ use tempfile::NamedTempFile;
 const KINDS: [&str; 3] = ["decision", "solved_bug", "known_issue"];
 const RULES: &str = "conventions";
 const PENDING: &str = "runtime/memory-restore.pending";
+pub mod editor;
 
 fn regular_dir(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
@@ -121,13 +122,13 @@ pub(super) fn local_conventions(root: &Path) -> Result<Conventions> {
 }
 
 #[derive(Clone, Default, PartialEq, Serialize)]
-struct Snapshot {
-    entries: Vec<MemoryEntry>,
-    conventions: Conventions,
+pub(super) struct Snapshot {
+    pub(super) entries: Vec<MemoryEntry>,
+    pub(super) conventions: Conventions,
 }
 
 impl Snapshot {
-    fn local(root: &Path) -> Result<Self> {
+    pub(super) fn local(root: &Path) -> Result<Self> {
         validate_index_dir(root)?;
         regular_dir(&memory_dir(root))?;
         Ok(Self {
@@ -389,6 +390,19 @@ fn stage(path: PathBuf, bytes: &[u8]) -> Result<Staged> {
         next,
         original,
     })
+}
+
+pub(super) fn commit_edit(root: &Path, before: &Snapshot, next: &Snapshot) -> Result<()> {
+    ensure!(
+        !index_dir(root).join(PENDING).try_exists()?,
+        "Finish interrupted memory recovery before editing"
+    );
+    if before != next {
+        let mut sorted = next.clone();
+        sorted.entries.sort_by(|a, b| a.id.cmp(&b.id));
+        publish(root, before, &sorted, |_| Ok(()))?;
+    }
+    Ok(())
 }
 
 fn publish(

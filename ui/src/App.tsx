@@ -2,13 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { MemoryBackup } from "./MemoryBackup";
+import { MemoryTab } from "./MemoryTab";
 import type * as T from "./types";
 
 const GraphView = lazy(() => import("./GraphView"));
 
-type Tab = "graph" | "search" | "context" | "changes" | "metrics";
+type Tab = "graph" | "search" | "context" | "changes" | "memory" | "metrics";
 const KINDS: T.GraphKind[] = ["files", "dependencies", "calls", "architecture", "dataflow", "api", "impact", "tests"];
-const TABS: Tab[] = ["graph", "search", "context", "changes", "metrics"];
+const TABS: Tab[] = ["graph", "search", "context", "changes", "memory", "metrics"];
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
 export default function App() {
@@ -20,6 +21,7 @@ export default function App() {
   const [status, setStatus] = useState<T.ProjectStatus | null>(null);
   const [overview, setOverview] = useState<T.Overview | null>(null);
   const [tab, setTab] = useState<Tab>("graph");
+  const [memoryRevision, setMemoryRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<T.GraphNode | null>(null);
   const [source, setSource] = useState<T.SourceResult | null>(null);
@@ -293,7 +295,7 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
-            <ProjectMemory key={root} onError={fail} />
+            <ProjectMemory key={root} onError={fail} onRestore={() => setMemoryRevision(n => n + 1)} />
             <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
@@ -389,6 +391,15 @@ export default function App() {
                 {tab === "context" && <ContextTab onError={fail} onPick={select} />}
                 {tab === "changes" && <ChangesTab key={overview?.revision} onError={fail} />}
                 {tab === "metrics" && <MetricsTab key={overview?.revision} onError={fail} />}
+                {tab === "memory" && root && <MemoryTab key={root} project={root} revision={overview?.revision} restored={memoryRevision}
+                  onSource={async ({path,start_line,end_line}) => {
+                    const request = ++selection.current;
+                    setSel(null); setRelationship(null); setSource(null);
+                    try {
+                      const result = await api.source(path, start_line, end_line);
+                      if (request === selection.current) setSource(result);
+                    } catch (e) { if (request === selection.current) fail(e); }
+                  }} />}
               </div>
               {(sel || relationship || source) && (
                 <aside className="detail">
@@ -449,7 +460,7 @@ function Stats({ o }: { o: T.Overview }) {
   );
 }
 
-function ProjectMemory({ onError }: { onError: (e: unknown) => void }) {
+function ProjectMemory({ onError, onRestore }: { onError: (e: unknown) => void; onRestore: () => void }) {
   const [status, setStatus] = useState<T.MemoryStatus>();
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.projectIgnore>>>();
   const [refresh, setRefresh] = useState(0);
@@ -490,7 +501,7 @@ function ProjectMemory({ onError }: { onError: (e: unknown) => void }) {
         <button onClick={() => api.openMemoryFolder().catch(onError)}>Open memory folder</button>
         <button onClick={() => setRefresh(v => v + 1)}>Check Git again</button>
       </>}
-      <MemoryBackup onRestore={() => setRefresh(v => v + 1)} />
+      <MemoryBackup onRestore={() => { setRefresh(v => v + 1); onRestore(); }} />
       <p>Some build tools only read the project .gitignore. Adding a rule changes this file for everyone who receives it.</p>
       {!preview ? <button disabled={busy} onClick={() => void changeIgnore()}>Preview .gitignore</button> :
         <div className="guide-confirm">

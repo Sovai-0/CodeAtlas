@@ -1,4 +1,4 @@
-use crate::{database, exports, index, index_dir, now, project_root, semantic, validate_index_dir};
+use crate::{database, index, index_dir, now, project_root, semantic, validate_index_dir};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub struct MemoryHit {
 pub struct Conventions {
     #[serde(default)]
     pub rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_rules: Vec<(usize, String)>,
     #[serde(default)]
     pub architecture_boundaries: Vec<String>,
     #[serde(default)]
@@ -94,7 +96,9 @@ pub fn read_conventions(root: &Path) -> Result<Conventions> {
         return Ok(Conventions::default());
     }
     let bytes = fs::read(&path).with_context(|| format!("Could not read {}", path.display()))?;
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+    let mut conventions: Conventions = serde_json::from_slice(&bytes).unwrap_or_default();
+    conventions.archived_rules.clear();
+    Ok(conventions)
 }
 
 pub fn add_convention(root: &Path, rule: &str) -> Result<Conventions> {
@@ -102,14 +106,15 @@ pub fn add_convention(root: &Path, rule: &str) -> Result<Conventions> {
     validate_index_dir(&root)?;
     crate::git::initialize(&root)?;
     let _guard = backup::lock(&root)?;
-    let mut conv = backup::local_conventions(&root)?;
+    let before = backup::Snapshot::local(&root)?;
+    let mut next = before.clone();
+    let conv = &mut next.conventions;
     let clean = rule.trim().to_string();
     if !clean.is_empty() && !conv.rules.iter().any(|r| r == &clean) {
         conv.rules.push(clean);
     }
-    let path = memory_dir(&root).join("conventions.json");
-    exports::atomic_json(&path, &conv)?;
-    Ok(conv)
+    backup::commit_edit(&root, &before, &next)?;
+    Ok(next.conventions)
 }
 
 pub fn read_all_entries(root: &Path) -> Result<Vec<MemoryEntry>> {
@@ -241,13 +246,27 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
     }
 
     let _guard = backup::lock(&root)?;
-    let db_opt = database(&root).ok();
-    let rev = db_opt
-        .as_ref()
+    let before = backup::Snapshot::local(&root)?;
+    let db = crate::has_index(&root)
+        .then(|| database(&root))
+        .transpose()?;
+    let entry = new_entry(&before.entries, db.as_ref(), kind, input)?;
+    let mut next = before.clone();
+    next.entries.push(entry.clone());
+    backup::commit_edit(&root, &before, &next)?;
+    Ok(with_warning(serde_json::to_value(entry)?))
+}
+
+fn new_entry(
+    existing: &[MemoryEntry],
+    db: Option<&Connection>,
+    kind: &str,
+    input: RecordMemoryInput,
+) -> Result<MemoryEntry> {
+    let rev = db
         .and_then(|db| index::last_change(db).ok().flatten())
         .map_or(0, |c| c.revision);
 
-    let existing = backup::local_entries(&root)?;
     let prefix = match kind {
         "decision" => "dec",
         "solved_bug" => "bug",
@@ -261,7 +280,7 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
         .find(|id| !existing.iter().any(|entry| entry.id == *id))
         .context("Memory IDs exhausted")?;
     let ts = now();
-    let anchors = snapshot_anchors(db_opt.as_ref(), &input.anchors);
+    let anchors = snapshot_anchors(db, &input.anchors);
 
     let entry = MemoryEntry {
         id: id.clone(),
@@ -278,19 +297,7 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
         agent: input.agent,
     };
 
-    let dir = memory_dir(&root);
-    let path = file_for_kind(&dir, kind)?;
-    let mut kind_entries: Vec<MemoryEntry> =
-        existing.into_iter().filter(|e| e.kind == kind).collect();
-    kind_entries.push(entry.clone());
-    exports::write_jsonl_public(&path, &kind_entries)?;
-
-    // Sync into SQLite FTS + vector index if database exists
-    if let Ok(mut rw_db) = backup::open_index(&root) {
-        let _ = sync_locked(&mut rw_db, &root, false);
-    }
-
-    Ok(with_warning(serde_json::to_value(entry)?))
+    Ok(entry)
 }
 
 pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry> {
@@ -300,26 +307,23 @@ pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry>
     let root = project_root(root)?;
     validate_index_dir(&root)?;
     let _guard = backup::lock(&root)?;
-    let entries = backup::local_entries(&root)?;
-    let Some(target) = entries.iter().find(|e| e.id == id).cloned() else {
+    let before = backup::Snapshot::local(&root)?;
+    let mut next = before.clone();
+    let Some(updated) = next.entries.iter_mut().find(|e| e.id == id) else {
         bail!("Memory entry {id:?} not found");
     };
-    let mut updated = target.clone();
-    updated.status = status.trim().to_string();
-    updated.updated_at = now();
-
-    let dir = memory_dir(&root);
-    let path = file_for_kind(&dir, &updated.kind)?;
-    let rewritten: Vec<MemoryEntry> = entries
-        .into_iter()
-        .filter(|e| e.kind == updated.kind)
-        .map(|e| if e.id == id { updated.clone() } else { e })
-        .collect();
-    exports::write_jsonl_public(&path, &rewritten)?;
-    if let Ok(mut rw_db) = backup::open_index(&root) {
-        let _ = sync_locked(&mut rw_db, &root, false);
+    if updated.status != status.trim() {
+        updated.status = status.trim().to_string();
+        touch(updated);
     }
+    let updated = updated.clone();
+    backup::commit_edit(&root, &before, &next)?;
     Ok(updated)
+}
+
+fn touch(entry: &mut MemoryEntry) {
+    // Distinguish an archive/restore pair within the same clock second.
+    entry.updated_at = now().max(entry.updated_at.saturating_add(1));
 }
 
 pub fn sync_memory_index(db: &mut Connection, root: &Path) -> Result<()> {

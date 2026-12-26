@@ -124,3 +124,17 @@ export interface Metrics {
   agent_actual_tokens: unknown;
 }
 export interface GuideResult { target?: string; path: string; updated: boolean }
+export type MemoryLocation = { name: string; path: string; start_line: number; end_line: number };
+export type MemoryDraft = {
+  kind: string; title: string; summary: string; details: string; tags: string[]; anchors: string[]; refresh?: boolean;
+};
+export type MemoryRow = Omit<MemoryDraft, "anchors"> & {
+  key: string; agent?: string; status: string; updated?: number; created?: number;
+  anchors: { target: string; location?: MemoryLocation }[]; stale: string[];
+};
+export type MemoryView = {
+  token: string; indexed: boolean; rows: MemoryRow[]; conflict: boolean; boundaries: string[]; patterns: Record<string,string>;
+};
+export type MemoryChange =
+  | { action: "create" | "edit"; key?: string; draft: MemoryDraft }
+  | { action: "archive" | "restore" | "delete"; key: string; confirmed?: boolean };

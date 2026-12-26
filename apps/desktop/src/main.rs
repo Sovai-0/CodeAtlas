@@ -936,6 +936,19 @@ where
 }
 
 #[tauri::command]
+async fn project_memory(
+    workspace: State<'_, Workspace>,
+    project: PathBuf,
+    edit: Option<(String, atlas_core::memory::backup::editor::Change)>,
+) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        anyhow::ensure!(project == root, "Project changed. Reopen memory.");
+        atlas_core::memory::backup::editor::open(root, edit)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn export_memory(workspace: State<'_, Workspace>, folder: PathBuf) -> AppResult<Value> {
     with_project(workspace, move |root| {
         atlas_core::memory::backup::export(root, &folder)
@@ -1203,6 +1216,7 @@ fn main() {
             add_cli_to_path,
             project_overview,
             memory_status,
+            project_memory,
             export_memory,
             preview_memory,
             restore_memory,
