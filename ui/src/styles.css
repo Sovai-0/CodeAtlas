@@ -74,6 +74,20 @@ button.danger { background: var(--err); color: var(--surface); border-color: var
 .dash-actions, .counts { display: flex; gap: 8px; flex-wrap: wrap; }
 .dash-actions input { flex: 1; min-width: min(200px, 100%); }
 .counts { gap: 8px 16px; color: var(--muted); }
+.repo-tools, .revision, .batch-result, .repo-progress {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+}
+.repo-tools, .revision, .batch-result { font-size: 12px; }
+.repo-tools { margin: 12px 0; }
+.repo-tools label, .repo-card-title { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.repo-card-title input { flex: none; }
+.repo-card-top { align-items: center; }
+.revision { color: var(--muted); padding: 8px 0; border-top: 1px solid var(--border); }
+.batch-result { padding: 12px; background: var(--surface); margin-bottom: 12px; }
+.parent-folder, .project-errors { overflow-wrap: anywhere; color: var(--muted); }
+h3.parent-folder { grid-column: 1 / -1; margin: 8px 0 0; font-size: 14px; }
+.project-errors { flex-basis: 100%; max-height: 180px; overflow: auto; }
+.repo-card .error { margin: 0; font-size: 12px; border-radius: 8px; }
 .repo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 368px), 1fr)); gap: 16px; }
 .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .repo-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }

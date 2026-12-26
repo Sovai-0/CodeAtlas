@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { Activity } from "./Activity";
+import { Failures, isBusyPhase, needsAttention, Repositories, useBatch, useProjects } from "./Repositories";
 import { ProjectPath } from "./ProjectPath";
 import { VectorSetting } from "./FirstRun";
 import { QueryPane, validNumber } from "./QueryPane";
@@ -46,7 +47,6 @@ const date = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale
 
 export default function App() {
   const [page, setPage] = useState<Page>("Overview");
-  const [filter, setFilter] = useState("");
   const [toolsOpen, setToolsOpen] = useState(false);
   const [lastProject, setLastProject] = useState("");
   const [language, setLanguage] = useState(locale);
@@ -54,7 +54,6 @@ export default function App() {
     (localStorage.getItem("theme") as "light" | "dark") ??
     (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   const [root, setRoot] = useState<string | null>(null);
-  const [recent, setRecent] = useState<T.RecentProject[]>([]);
   const [status, setStatus] = useState<T.ProjectStatus | null>(null);
   const [overview, setOverview] = useState<T.Overview | null>(null);
   const [tab, setTab] = useState<Tab>("graph");
@@ -80,35 +79,9 @@ export default function App() {
     localStorage.setItem("theme", theme);
   }, [theme]);
 
-  const refreshRecents = useCallback(() => {
-    api.recentProjects().then(setRecent).catch(fail);
-  }, [fail]);
-
-  useEffect(() => { refreshRecents(); }, [refreshRecents]);
-
-  const isBusyPhase = (p?: T.Phase) => p === "scanning" || p === "indexing" || p === "embedding";
-  const anyRepoBusy = useMemo(
-    () => recent.some((r) => isBusyPhase(r.phase)),
-    [recent],
-  );
-  const watchingCount = useMemo(
-    () => recent.filter((r) => r.auto_update && r.phase !== "error").length,
-    [recent],
-  );
-
-  // Keep multi-repository watch statuses live on the dashboard and sidebar counter.
-  useEffect(() => {
-    let active = true;
-    const pollRecents = async () => {
-      try {
-        const list = await api.recentProjects();
-        if (active) setRecent(list);
-      } catch (e) { if (active) fail(e); }
-    };
-    const intervalMs = !root ? (anyRepoBusy ? 500 : 1800) : 3000;
-    const t = setInterval(pollRecents, intervalMs);
-    return () => { active = false; clearInterval(t); };
-  }, [root, anyRepoBusy, fail]);
+  const { recent, refreshRecents } = useProjects(root, fail);
+  const batch = useBatch(refreshRecents);
+  const [skipped, setSkipped] = useState<Awaited<ReturnType<typeof api.watchProjects>>>();
 
   const open = async (path: string, target: Tab = "graph") => {
     if (opening.current) return;
@@ -119,6 +92,7 @@ export default function App() {
       const project = await api.openProject(path);
       setTab(target); setToolsOpen(false);
       setLastProject(project);
+      localStorage.setItem("opened:"+(recent.find(r => r.root === project)?.key ?? project), String(Date.now()));
       setInspectors({}); setOverview(null); setStatus(null); setFocus(null);
       setRoot(project);
       refreshRecents();
@@ -131,8 +105,8 @@ export default function App() {
       const paths = explicitPaths ?? (await api.pickRoots());
       if (paths.length === 0) return;
       setError(null);
-      await api.watchProjects(paths);
-      setPage("Repositories"); setFilter(""); setTypedPath("");
+      setSkipped(await api.watchProjects(paths));
+      setPage("Repositories"); setTypedPath("");
       refreshRecents();
     } catch (e) { fail(e); }
   };
@@ -141,9 +115,6 @@ export default function App() {
     try {
       await api.setAutoUpdate(enabled, targetRoot);
       refreshRecents();
-      if (root && root.toLowerCase() === targetRoot.toLowerCase()) {
-        setStatus(await api.status());
-      }
     } catch (e) { fail(e); }
   };
 
@@ -156,7 +127,7 @@ export default function App() {
 
   const navigate = async (next: Page) => {
     if (opening.current || removing) return;
-    setPage(next); setFilter(""); setRemovingRoot(null);
+    setPage(next); setRemovingRoot(null);
     if (!root) return;
     try {
       await api.closeProject();
@@ -176,20 +147,22 @@ export default function App() {
       if (res.closed_active || root === targetRoot) {
         setRoot(null); setOverview(null); setStatus(null); setInspectors({}); setFocus(null);
       }
-      setRecent(await api.recentProjects());
+      const key = recent.find(r => r.root === targetRoot)?.key ?? targetRoot;
+      localStorage.removeItem("pin:"+key);
+      localStorage.removeItem("opened:"+key);
+      refreshRecents();
     } catch (e) { fail(e); }
     finally { setRemoving(false); }
   };
-  const errors = recent.filter(r => r.phase === "error");
+  const errors = recent.filter(needsAttention);
   const selected = recent.find(r => r.root === lastProject) ?? (recent.length === 1 ? recent[0] : null);
-  const shown = recent.filter(r => (r.name + " " + r.root).toLowerCase().includes(filter.trim().toLowerCase()));
   const actions = (path: string) => <details className="actions" onToggle={e => {
     if (!e.currentTarget.open && removingRoot === path) setRemovingRoot(null);
   }}>
     <summary>{tr("Project actions")}</summary>
-    <button disabled={removing} onClick={() => setRemovingRoot(path)}>{tr("Remove from list")}</button>
+    <button disabled={removing || batch.busy} onClick={() => setRemovingRoot(path)}>{tr("Remove from list")}</button>
     {confirmRemoval(path)}
-    {root === path && <button disabled={removing} onClick={() => {
+    {root === path && <button disabled={removing || batch.busy} onClick={() => {
       setRemovingRoot(null); setCleanupNotice(""); setCleaning(true);
     }}>{tr("Manage project data…")}</button>}
   </details>;
@@ -200,7 +173,7 @@ export default function App() {
       <code>{path}</code>
       {tr("Watching will stop. The index, memory and settings will stay on disk.")}
       <div className="row">
-        <button disabled={removing} onClick={() => void removeRepo(path)}>
+        <button disabled={removing || batch.busy} onClick={() => void removeRepo(path)}>
           {removing ? tr("Removing…") : tr("Remove from list")}
         </button>
         <button disabled={removing} onClick={() => setRemovingRoot(null)}>{tr("Cancel")}</button>
@@ -273,8 +246,8 @@ export default function App() {
             <div className="proj" title={root}><b>{overview?.name ?? root.split(/[\\/]/).pop()}</b><ProjectPath path={root} /></div>
             <div className="row">
               {busy
-                ? <button onClick={() => api.cancelIndex().catch(fail)}>{tr("Cancel")}</button>
-                : <button className="primary" onClick={() => api.startIndex().then(() => api.status().then(setStatus)).catch(fail)}>
+                ? <button onClick={() => api.cancelIndex(root).catch(fail)}>{tr("Cancel")}</button>
+                : <button className="primary" disabled={batch.busy} onClick={() => api.startIndex(root).then(refreshRecents).catch(fail)}>
                     {phase === "ready" ? tr("Update") : phase === "error" ? tr("Retry") : tr("Index")}
                   </button>}
             </div>
@@ -285,8 +258,8 @@ export default function App() {
               {status?.message && <p className="muted">{message(status.message)}</p>}
             </div>
             <label className="switch">
-              <input type="checkbox" checked={status?.auto_update ?? false}
-                onChange={(e) => api.setAutoUpdate(e.target.checked).then(() => { api.status().then(setStatus); refreshRecents(); }).catch(fail)} />
+              <input type="checkbox" disabled={batch.busy} checked={recent.find(r => r.root === root)?.auto_update ?? status?.auto_update ?? false}
+                onChange={(e) => void toggleRepoWatch(root, e.target.checked)} />
               {tr("Auto-update on changes")}
             </label>
             {overview && <VectorSetting key={root} project={root} busy={busy} />}
@@ -313,6 +286,14 @@ export default function App() {
         {!root ? (
           <div className="scroll pad home" key={page}>
             <h2>{tr(page)}</h2>
+            {page === "Repositories" && <>
+              {batch.notice}
+              {!!skipped?.skipped.length && <div className="notice" role="alert">
+                {tr("Skipped folders")} · {skipped.skipped.length} · {tr("Project limit")} · {skipped.limit}
+                <button onClick={() => setSkipped(undefined)}>{tr("Dismiss")}</button>
+                <Failures rows={skipped.skipped} />
+              </div>}
+            </>}
             {page === "Settings" ? <section className="summary-line">
               <label>Language / Язык <select value={language} onChange={e => setLanguage(changeLanguage(e.target.value))}>
                 <option value="en">English</option><option value="ru">Русский</option>
@@ -336,8 +317,10 @@ export default function App() {
               </div>
             ) : page === "Overview" ? <>
               {errors.map(r => <div key={r.root} className="error summary-line">
-                <b>⚠ {r.name}</b><span>{message(r.message || "Index failed")}</span>
-                <button onClick={() => void triggerRepoIndex(r.root)}>{tr("Retry")}</button>
+                <b>⚠ {r.name}</b><ProjectPath path={r.root} /><span>{message(r.watch_error || r.message || "Index failed")}</span>
+                {r.available === false ? actions(r.root) : r.watch_error ?
+                  <button disabled={batch.busy} onClick={() => void toggleRepoWatch(r.root,true)}>{tr("Retry watcher")}</button> :
+                  <button disabled={batch.busy} onClick={() => void triggerRepoIndex(r.root)}>{tr("Retry")}</button>}
               </div>)}
               <section className="summary-line">
                 {selected ? <div><b>{selected.name}</b><ProjectPath key={selected.root} path={selected.root} /></div> :
@@ -348,63 +331,9 @@ export default function App() {
               <Connections key={String(showConnectModal)} connect={() => setShowConnectModal(true)} />
               <Activity compact diagnose={() => navigate("Activity")} />
             </> : (
-            <div>
-              <div className="dash-actions">
-                <input type="search" placeholder={tr("Find repository…")} aria-label={tr("Find repository")} value={filter} onChange={e => setFilter(e.target.value)} />
-                <button onClick={() => api.updateAllProjects().then(() => refreshRecents()).catch(fail)}>{tr("Update all")}</button>
-                <button className="primary" onClick={() => void addWatchedRepos()}>{tr("+ Add repositories…")}</button>
-              </div>
-              <p className="counts">
-                <span>{tr("Total ·")} {recent.length}</span><span>{tr("Watching ·")} {watchingCount}</span>
-                <span>{tr("Paused ·")} {recent.length - watchingCount - errors.length}</span><span>{tr("Errors ·")} {errors.length}</span>
-              </p>
-              {!shown.length && <p>{tr("No repositories match.")}</p>}
-              <div className="repo-grid">
-                {shown.map((r) => {
-                  const rBusy = isBusyPhase(r.phase);
-                  const rPct = r.total && r.total > 0 ? Math.min(100, ((r.current ?? 0) / r.total) * 100) : 0;
-                  const dotClass = rBusy ? "busy" : r.phase === "error" ? "err" : (r.auto_update && r.indexed) ? "ok" : "off";
-                  const badgeText = rBusy
-                    ? `${tr(r.phase ?? "")}${r.total ? ` ${r.current ?? 0}/${r.total}` : ""}`
-                    : r.phase === "error"
-                      ? "error"
-                      : r.auto_update && r.indexed
-                        ? "watching · ready"
-                        : r.indexed
-                          ? "paused · indexed"
-                          : "not indexed";
-                  return (
-                    <div className="repo-card" key={r.root}>
-                      <div className="repo-card-top">
-                        <div className="repo-card-title"><b title={r.name}>{r.name}</b></div>
-                        <span className={`repo-badge ${dotClass}`}>{rBusy ? "◷" : dotClass === "err" ? "⚠" : dotClass === "ok" ? "✓" : "Ⅱ"} {tr(badgeText)}</span>
-                      </div>
-                      <ProjectPath path={r.root} />
-                      {rBusy && <div className="bar"><i style={{ width: `${rPct}%` }} /></div>}
-                      {r.elapsed_ms != null && <small>{rBusy ? tr("Elapsed") : tr("Last run")} · {(r.elapsed_ms / 1000).toFixed(1)} {tr("s")}</small>}
-                      {r.message && <p className={r.phase === "error" ? "error" : "muted repo-msg"}>{message(r.message)}</p>}
-                      <div className="repo-card-foot">
-                        <label className="repo-watch-toggle">
-                          <input type="checkbox" checked={Boolean(r.auto_update)}
-                            onChange={(e) => void toggleRepoWatch(r.root, e.target.checked)} />
-                          {tr("Auto-watch")}
-                        </label>
-                        <div className="repo-card-btns">
-                          {rBusy ? (
-                            <button onClick={() => api.cancelIndex(r.root).then(refreshRecents).catch(fail)}>{tr("Cancel")}</button>
-                          ) : (
-                            <button onClick={() => void triggerRepoIndex(r.root)}>{r.phase === "error" ? tr("Retry") : r.indexed ? tr("Update") : tr("Index")}</button>
-                          )}
-                          <button onClick={() => void open(r.root, "memory")}>{tr("Memory")}</button>
-                          <button className="primary" onClick={() => void open(r.root)}>{tr("Open graph")}</button>
-                        </div>
-                      </div>
-                      {actions(r.root)}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+              <Repositories recent={recent} batch={batch} open={open} add={() => void addWatchedRepos()}
+                update={triggerRepoIndex} watch={toggleRepoWatch} actions={actions}
+                cancel={target => void api.cancelIndex(target).then(refreshRecents).catch(fail)} />
           )}
           </div>
         ) : (

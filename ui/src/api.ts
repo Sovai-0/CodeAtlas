@@ -8,7 +8,8 @@ export const api = {
     invoke<{enabled: boolean; events: T.ActivityEvent[]}>("local_activity", { action }),
   recentProjects: () => invoke<T.RecentProject[]>("recent_projects"),
   openProject: (root: string) => invoke<string>("open_project", { root }),
-  watchProjects: (roots: string[]) => invoke<string[]>("watch_projects", { roots }),
+  watchProjects: (roots: string[]) =>
+    invoke<{limit: number; skipped: {root: string; reason: string}[]}>("watch_projects", { roots }),
   closeProject: () => invoke<void>("close_project"),
   removeProject: (root: string) => invoke<T.RemoveResult>("remove_project", { root }),
   previewCleanup: (project: string, full: boolean) => invoke<T.CleanupPreview>("preview_cleanup", { project, full }),
@@ -26,10 +27,10 @@ export const api = {
   status: () => invoke<T.ProjectStatus>("project_status"),
   vectors: (project: string, enabled?: boolean) =>
     invoke<{stable: boolean; semantic: boolean}>("symbol_vector_mode", { project, enabled }),
-  startIndex: (root?: string) => invoke<void>("start_index", { root }),
-  updateAllProjects: () => invoke<number>("update_all_projects"),
+  startIndex: (root?: string, wait = false) => invoke<void>("start_index", { root, wait }),
   cancelIndex: (root?: string) => invoke<void>("cancel_index", { root }),
-  setAutoUpdate: (enabled: boolean, root?: string) => invoke<void>("set_auto_update", { enabled, root }),
+  setAutoUpdate: (enabled: boolean, root?: string, wait = false) =>
+    invoke<void>("set_auto_update", { enabled, root, wait }),
   overview: () => invoke<T.Overview>("project_overview"),
   memoryStatus: () => invoke<T.MemoryStatus>("memory_status"),
   memoryMode: (project: string, target?: T.Mode, files: string[] = [], apply?: string) =>

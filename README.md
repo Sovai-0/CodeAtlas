@@ -49,6 +49,12 @@ Ask questions in multiple languages, including English and Russian. The publishe
 
 In main, **First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **Activity → Enable logging** before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
 
+### Managing repositories in main
+
+Desktop keeps up to 50 projects. Adding folders beyond that limit shows the skipped paths and keeps existing entries. Search by name or full path. Pin projects or group them by parent folder. The last revision shows files added, modified and removed at indexing time. Database size refers to `index.db`.
+
+**All visible** replaces the selection with filtered results. **All projects** includes hidden rows. Check the count before pausing, resuming or updating. **Update all** always covers the whole list. A manual update preserves a pause. The checkbox stores your preference and the badge shows the current state. Use **Retry watcher** after a startup failure or **Project actions → Remove from list** for an unavailable folder.
+
 ## Portable CLI
 
 Extract the entire archive and keep `models` beside the executable. Run these commands in the project root, replacing the sample installation path and symbol. No PATH change is required.

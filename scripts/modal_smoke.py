@@ -400,6 +400,7 @@ def check(page):
 def main():
     import tabs_smoke
     import navigation_smoke
+    import projects_smoke
     dist = Path(__file__).resolve().parents[1] / "ui" / "dist"
     handler = partial(SimpleHTTPRequestHandler, directory=str(dist))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -416,6 +417,7 @@ def main():
             tabs = browser.new_page(locale="en-US")
             tabs_smoke.check(tabs, page.url, BRIDGE)
             navigation_smoke.check(browser, page.url, BRIDGE)
+            projects_smoke.check(browser, page.url, BRIDGE)
         finally:
             browser.close()
             server.shutdown()

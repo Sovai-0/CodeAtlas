@@ -12,6 +12,18 @@ export interface MemoryPreview {
 }
 
 export interface RecentProject {
+  key: string;
+  available: boolean;
+  watching: boolean;
+  watch_error?: string | null;
+  database_bytes?: number | null;
+  last?: {
+    indexed_at: number;
+    duration_ms: number;
+    added: number;
+    modified: number;
+    removed: number;
+  } | null;
   elapsed_ms?: number | null;
   root: string;
   name: string;
