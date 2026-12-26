@@ -551,7 +551,7 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let first = previous.revision == 0 || schema_migrated;
     if !first && change.parsed + change.removed == 0 && !force_rebuild && !upgrade_analysis {
         txn.commit()?;
-        if !exports::is_published(&root, previous.revision) {
+        if exports::published_revision(&root) != Some(previous.revision) {
             exports::publish(&root, &db, &previous)?;
         }
         let unchanged = Change {
@@ -624,7 +624,14 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
         .count();
     change.edges = edges.len();
     change.unresolved = unresolved.len();
-    change.revision = previous.revision + 1;
+    // Index-only cleanup retains the manifest and session watermarks. Reusing
+    // revision 1 can suppress newly indexed code or memory in existing sessions.
+    let base = if previous.revision == 0 {
+        exports::published_revision(&root).unwrap_or(0)
+    } else {
+        previous.revision
+    };
+    change.revision = base + 1;
     change.indexed_at = now();
     change.duration_ms = started.elapsed().as_millis() as u64;
 

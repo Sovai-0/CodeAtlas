@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cleanup;
 mod mcp_check;
 
 use atlas_core::setup::{update_registered_projects, RegisteredProject as ProjectEntry};
@@ -57,6 +58,7 @@ impl ActiveSession {
 }
 
 struct Workspace {
+    maintenance: std::sync::RwLock<()>,
     selected: Mutex<Option<String>>,
     sessions: Mutex<BTreeMap<String, ActiveSession>>,
     recents: Mutex<Vec<ProjectEntry>>,
@@ -65,6 +67,7 @@ struct Workspace {
 }
 
 struct Session {
+    access: std::sync::RwLock<()>,
     root: PathBuf,
     progress: Mutex<Progress>,
     auto: AtomicBool,
@@ -113,6 +116,11 @@ fn resolve_auto_preference(root: &Path, saved_auto: Option<bool>) -> AppResult<b
 }
 
 impl Workspace {
+    fn normal_operation(&self) -> AppResult<std::sync::RwLockReadGuard<'_, ()>> {
+        self.maintenance
+            .try_read()
+            .map_err(|_| "Cleanup is running. Try again when it finishes.".into())
+    }
     fn session(&self) -> AppResult<Arc<Session>> {
         let selected_key = self
             .selected
@@ -255,6 +263,7 @@ impl Session {
             }
         };
         let session = Arc::new(Self {
+            access: Default::default(),
             root,
             progress: Mutex::new(initial_progress),
             auto: AtomicBool::new(auto),
@@ -458,6 +467,7 @@ fn recent_projects(workspace: State<'_, Workspace>) -> Vec<ProjectSummary> {
 }
 
 fn register_project_entry(workspace: &Workspace, raw_root: &str) -> AppResult<(String, String)> {
+    let _guard = workspace.normal_operation()?;
     let root = atlas_core::project_root(Path::new(raw_root)).map_err(error)?;
     let root_str = root.display().to_string();
     let key = norm_project_key(&root_str);
@@ -508,7 +518,14 @@ fn register_project_entry(workspace: &Workspace, raw_root: &str) -> AppResult<(S
     let already_watching = workspace
         .session_by_key(&key)
         .is_some_and(|s| s.auto.load(Ordering::Acquire) && has_existing_index);
-    workspace.ensure_session(root, auto, auto && !already_watching, has_existing_index);
+    // A cleared project keeps its writer lock and preference. Wait for explicit indexing.
+    let paused = !has_existing_index && atlas_core::index_dir(&root).join("writer.lock").exists();
+    workspace.ensure_session(
+        root,
+        auto && !paused,
+        auto && !already_watching && !paused,
+        has_existing_index,
+    );
     Ok((project.root, key))
 }
 
@@ -554,6 +571,7 @@ fn remove_project(
 }
 
 fn remove_from_list(workspace: &Workspace, root: &str, delete_index: bool) -> AppResult<Value> {
+    let _guard = workspace.normal_operation()?;
     if delete_index {
         return Err("Deleting project data is disabled. Use Remove from list instead.".into());
     }
@@ -762,13 +780,28 @@ fn resolve_target_session(workspace: &Workspace, root: Option<String>) -> AppRes
 
 #[tauri::command]
 fn start_index(workspace: State<'_, Workspace>, root: Option<String>) -> AppResult<()> {
+    let _guard = workspace.normal_operation()?;
     let session = resolve_target_session(&workspace, root)?;
+    if !atlas_core::has_index(&session.root) {
+        let saved = workspace
+            .recents
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| same_project_path(&p.root, &session.root.display().to_string()))
+            .map(|p| p.auto_update);
+        session.auto.store(
+            resolve_auto_preference(&session.root, saved)?,
+            Ordering::Release,
+        );
+    }
     let _ = session.refresh.try_send(());
     Ok(())
 }
 
 #[tauri::command]
 fn update_all_projects(workspace: State<'_, Workspace>) -> AppResult<usize> {
+    let _guard = workspace.normal_operation()?;
     let entries = workspace.recents.lock().unwrap().clone();
     let mut queued = 0usize;
     for entry in entries {
@@ -793,6 +826,7 @@ fn update_all_projects(workspace: State<'_, Workspace>) -> AppResult<usize> {
 
 #[tauri::command]
 fn cancel_index(workspace: State<'_, Workspace>, root: Option<String>) -> AppResult<()> {
+    let _guard = workspace.normal_operation()?;
     let session = resolve_target_session(&workspace, root)?;
     session.cancelled.store(true, Ordering::Release);
     Ok(())
@@ -804,6 +838,7 @@ fn set_auto_update(
     enabled: bool,
     root: Option<String>,
 ) -> AppResult<()> {
+    let _guard = workspace.normal_operation()?;
     let session = resolve_target_session(&workspace, root)?;
     let root_str = session.root.display().to_string();
 
@@ -928,6 +963,10 @@ where
 {
     let session = workspace.session()?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _access = session.access.read().unwrap_or_else(|e| e.into_inner());
+        if session.stopped.load(Ordering::Acquire) {
+            return Err("Project session has closed.".into());
+        }
         let data = action(&session.root).map_err(error)?;
         to_value(data).map_err(error)
     })
@@ -1130,6 +1169,7 @@ fn main() {
                 .unwrap_or_default();
             recents.truncate(MAX_RECENT_PROJECTS);
             let workspace = Workspace {
+                maintenance: Default::default(),
                 selected: Mutex::new(None),
                 sessions: Mutex::new(BTreeMap::new()),
                 recents: Mutex::new(recents),
@@ -1202,6 +1242,8 @@ fn main() {
             watch_projects,
             close_project,
             remove_project,
+            cleanup::preview_cleanup,
+            cleanup::apply_cleanup,
             quit_app,
             project_status,
             start_index,
@@ -1246,6 +1288,7 @@ mod tests {
             Vec::new()
         };
         Workspace {
+            maintenance: Default::default(),
             selected: Mutex::new(None),
             sessions: Mutex::new(BTreeMap::new()),
             recents: Mutex::new(entries),
@@ -1265,6 +1308,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         result
+    }
+
+    #[test]
+    fn cleanup_stops_only_target_and_retains_card_on_registry_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = test_workspace(dir.path());
+        let (root, key) = add_repo(&ws, &dir.path().join("a"));
+        let (_, other) = add_repo(&ws, &dir.path().join("b"));
+        let watcher = ws.session_by_key(&other).unwrap();
+        *ws.selected.lock().unwrap() = Some(key);
+        let request = |token| cleanup::Request {
+            project: PathBuf::from(&root),
+            token,
+            full: false,
+            forget: true,
+            folder: None,
+            confirmation: String::new(),
+        };
+        assert!(cleanup::apply(&ws, request("old".into())).is_err());
+        assert!(ws.session().unwrap().auto.load(Ordering::Acquire));
+        let registry_lock = ws.recents_path.with_extension("json.lock");
+        fs::remove_file(&registry_lock).unwrap();
+        fs::create_dir(&registry_lock).unwrap();
+        let token = atlas_core::cleanup::preview(Path::new(&root))
+            .unwrap()
+            .token;
+        let result = cleanup::apply(&ws, request(token)).unwrap();
+        assert_eq!(result["removed"], false);
+        assert!(result["warning"].is_string());
+        assert!(!atlas_core::has_index(Path::new(&root)));
+        assert!(!ws.session().unwrap().auto.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(&watcher, &ws.session_by_key(&other).unwrap()));
+        fs::remove_dir(&registry_lock).unwrap();
+        register_project_entry(&ws, &root).unwrap();
+        assert_eq!(ws.session().unwrap().progress.lock().unwrap().phase, "idle");
+        assert!(Config::read(Path::new(&root)).unwrap().auto_update);
+        ws.stop_all();
     }
 
     #[test]

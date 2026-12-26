@@ -165,6 +165,14 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .tbl { width: 100%; border-collapse: collapse; } .tbl th, .tbl td { text-align: left; padding: 8px 14px; border-bottom: 1px solid var(--border); } .tbl th { color: var(--muted); font-size: 12px; }
 .add { color: var(--ok); } .mod { color: var(--warn); } .rem { color: var(--err); }
 .modal-card::backdrop { background: rgba(0, 0, 0, 0.52); }
+.cleanup .modal-body { overflow-wrap: anywhere; padding: 3px; }
+.cleanup code, .cleanup label { display: block; margin: 10px 0; }
+.cleanup code { background: var(--surface2); padding: 6px; border-radius: 5px; }
+.cleanup-modes, .cleanup-counts, .cleanup footer { display: flex; flex-wrap: wrap; gap: 8px; }
+.cleanup-modes button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.cleanup-counts span { background: var(--surface2); padding: 6px 9px; border-radius: 8px; }
+.cleanup details { margin: 10px 0; }
+.cleanup footer { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 12px; }
 .modal-card[open] { color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; width: min(720px, 95vw); max-height: 90vh; display: flex; flex-direction: column; padding: 18px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32); }
 .modal-head { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 10px; }
 .setup-feedback { flex: none; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }

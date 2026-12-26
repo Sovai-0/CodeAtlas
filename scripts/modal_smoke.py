@@ -33,6 +33,15 @@ window.__TAURI_INTERNALS__ = {
       benchmark:window.sample, agent_benchmark:window.live
     };
     if (cmd === "memory_status") return {status:"outside_git", decisions_ignored:null};
+    if (cmd === "preview_cleanup") {
+      if (args.full && window.badMemory) throw "Unreadable memory";
+      return {path:"sample/.codeatlas", token:"verified", files:["index.db"],
+        counts:args.full ? {decisions:2, solved:1, issues:3, conventions:4, archived:5} : null};
+    }
+    if (cmd === "apply_cleanup") {
+      window.removals.push(args.request);
+      return new Promise((resolve,reject) => {window.finishCleanup = () => reject("Database busy");});
+    }
     if (cmd === "project_memory") {
       const row = {key:"note:1", kind:"decision", title:"Example decision", details:"",
         tags:["review"], stale:[], anchors:[], status:"active", summary:"Old text"};
@@ -195,6 +204,30 @@ def check(page):
     expect(row).not_to_contain_text("obsolete")
     page.keyboard.press("Escape")
 
+    page.evaluate("window.removals = []; window.badMemory = true")
+    page.get_by_text("Manage project data…", exact=True).click()
+    cleanup = page.get_by_role("dialog", name="Manage project data")
+    cleanup.get_by_text("Delete project data", exact=True).click()
+    expect(cleanup.get_by_role("alert")).to_contain_text("Could not verify contents")
+    expect(cleanup).not_to_contain_text("Decisions 0")
+    delete = cleanup.get_by_text("Back up and delete", exact=True)
+    expect(delete).to_be_disabled()
+    page.evaluate("window.badMemory = false")
+    cleanup.get_by_text("Review again", exact=True).click()
+    expect(cleanup).to_contain_text("Archived 5")
+    cleanup.get_by_label("Type DELETE").fill("DELETE")
+    expect(delete).to_be_disabled()
+    cleanup.get_by_text("Choose backup folder…", exact=True).click()
+    expect(delete).to_be_enabled()
+    delete.evaluate("button => {button.click(); button.click()}")
+    expect(cleanup.get_by_text("Working…", exact=True)).to_be_disabled()
+    page.keyboard.press("Escape")
+    expect(cleanup).to_be_visible()
+    assert page.evaluate("window.removals.length") == 1
+    page.evaluate("window.finishCleanup()")
+    expect(cleanup.get_by_role("alert")).to_contain_text("Database busy")
+    page.keyboard.press("Escape")
+    expect(cleanup).not_to_be_visible()
     memory = page.locator(".memory-info")
     memory.locator("summary").click()
     memory.get_by_text("Export memory", exact=True).click()

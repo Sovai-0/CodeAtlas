@@ -8,6 +8,9 @@ export const api = {
   watchProjects: (roots: string[]) => invoke<string[]>("watch_projects", { roots }),
   closeProject: () => invoke<void>("close_project"),
   removeProject: (root: string) => invoke<T.RemoveResult>("remove_project", { root }),
+  previewCleanup: (project: string, full: boolean) => invoke<T.CleanupPreview>("preview_cleanup", { project, full }),
+  applyCleanup: (request: {project:string; full:boolean; token:string; folder:string|null; forget:boolean; confirmation:string}) =>
+    invoke<T.CleanupResult>("apply_cleanup", { request }),
   mcpConfig: () => invoke<T.McpSnippet>("mcp_config_snippet"),
   setupStatus: () => invoke<T.SetupOverview>("agent_setup_status"),
   clientConfig: (client: string) =>

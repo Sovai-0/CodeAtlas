@@ -3,6 +3,7 @@ import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
+import { CleanupDialog } from "./CleanupDialog";
 import type * as T from "./types";
 
 const GraphView = lazy(() => import("./GraphView"));
@@ -31,6 +32,8 @@ export default function App() {
   const [removingRoot, setRemovingRoot] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [showConnectModal, setShowConnectModal] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupNotice, setCleanupNotice] = useState("");
   const pendingSetup = useRef<Promise<unknown> | null>(null);
   const selection = useRef(0);
 
@@ -167,7 +170,7 @@ export default function App() {
   // Poll status while a project is open (faster while indexing).
   const phase = status?.phase;
   useEffect(() => {
-    if (!root) return;
+    if (!root || cleaning) return;
     const busy = isBusyPhase(phase);
     let active = true;
     const poll = async () => {
@@ -184,7 +187,7 @@ export default function App() {
     void poll();
     const t = setInterval(poll, busy ? 400 : 1600);
     return () => { active = false; clearInterval(t); };
-  }, [root, phase, fail]);
+  }, [root, phase, fail, cleaning]);
 
   const select = useCallback(async (n: T.GraphNode) => {
     const request = ++selection.current;
@@ -296,6 +299,9 @@ export default function App() {
             </label>
             {overview && <Stats o={overview} />}
             <ProjectMemory key={root} onError={fail} onRestore={() => setMemoryRevision(n => n + 1)} />
+            <button className="wide" disabled={removing} onClick={() => {
+              setRemovingRoot(null); setCleanupNotice(""); setCleaning(true);
+            }}>Manage project data…</button>
             <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
@@ -309,6 +315,8 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {cleanupNotice && <div className="notice" role="status" style={{overflowWrap:"anywhere"}}>
+          {cleanupNotice} <button onClick={()=>setCleanupNotice("")}>Dismiss</button></div>}
         {error && <div className="error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
         {!root ? (
           recent.length === 0 ? (
@@ -423,6 +431,17 @@ export default function App() {
           </>
         )}
       </main>
+      {root && cleaning && <CleanupDialog project={root} close={result=>{
+        setCleaning(false);
+        if (!result) return;
+        selection.current++;
+        setOverview(null); setStatus(null); setSel(null); setRelationship(null); setSource(null); setFocus(null);
+        setError(null); setTab("graph"); setMemoryRevision(n=>n+1);
+        if (result.removed) setRoot(null);
+        setCleanupNotice([result.backup ? "Data deleted. Memory backup · "+result.backup : "Index cleared.",
+          result.removed ? "Removed from list." : "Select Index to rebuild.", result.warning].filter(Boolean).join(" "));
+        refreshRecents();
+      }}/>}
       {showConnectModal && (
         <ConnectAgentsModal key={root} root={root} onClose={() => setShowConnectModal(false)} pending={pendingSetup} />
       )}

@@ -138,3 +138,8 @@ export type MemoryView = {
 export type MemoryChange =
   | { action: "create" | "edit"; key?: string; draft: MemoryDraft }
   | { action: "archive" | "restore" | "delete"; key: string; confirmed?: boolean };
+export type CleanupPreview = {
+  path: string; files: string[]; token: string;
+  counts: null | { decisions:number; solved:number; issues:number; conventions:number; archived:number };
+};
+export type CleanupResult = { removed:boolean; backup:string|null; warning:string|null };

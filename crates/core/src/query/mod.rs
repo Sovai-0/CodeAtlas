@@ -1259,7 +1259,11 @@ pub(crate) fn build_context(
         && !pack.budget_exhausted
         && pack.compact_target.is_none()
     {
-        if let Ok(rw_db) = Connection::open(index_dir(root).join("index.db")) {
+        // A delayed cache write must never recreate an index cleared by Desktop.
+        if let Ok(rw_db) = Connection::open_with_flags(
+            index_dir(root).join("index.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ) {
             if let Ok(payload) = serde_json::to_string(&pack) {
                 let _ = rw_db.execute(
                     "INSERT OR REPLACE INTO context_cache(cache_key, revision, created_at, payload) VALUES (?1, ?2, ?3, ?4)",

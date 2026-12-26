@@ -21,6 +21,161 @@ fn refresh(root: &Path) -> anyhow::Result<atlas_core::Change> {
 }
 
 #[test]
+fn cleanup_preserves_memory_and_refuses_busy_or_unexpected_targets() -> anyhow::Result<()> {
+    use atlas_core::cleanup;
+    let temp = tempfile::tempdir()?;
+    let root = atlas_core::project_root(temp.path())?;
+    fs::write(root.join("demo.py"), "def orbit(): return 1")?;
+    refresh(&root)?;
+    let dir = atlas_core::index_dir(&root);
+    memory::add_convention(&root, "Keep orbit")?;
+    let ask = || {
+        build_context_pack(
+            &root,
+            "orbit",
+            ContextLevel::L2,
+            1500,
+            Some("cleanup-test"),
+            None,
+            &[],
+        )
+    };
+    assert!(!ask()?.repeat_unchanged);
+    assert!(ask()?.repeat_unchanged);
+    let preserved = [
+        "config.json",
+        ".gitignore",
+        "memory/conventions.json",
+        "unknown.txt",
+    ];
+    fs::write(dir.join("unknown.txt"), "personal")?;
+    let content = preserved.map(|name| fs::read(dir.join(name)).unwrap());
+    let preview = cleanup::preview(&root)?;
+    assert!(cleanup::clear(&root, "stale").is_err());
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("writer.lock"))?;
+    fs4::fs_std::FileExt::lock_exclusive(&writer)?;
+    assert!(cleanup::clear(&root, &preview.token).is_err());
+    drop(writer);
+    let db = rusqlite::Connection::open(dir.join("index.db"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    assert!(remove_index_dir(&root).is_err());
+    db.execute_batch("ROLLBACK")?;
+    drop(db);
+    let foreign = dir.join("index.db-journal");
+    fs::create_dir(&foreign)?;
+    assert!(remove_index_dir(&root).is_err());
+    fs::remove_dir(&foreign)?;
+    fs::write(&foreign, b"private data")?;
+    assert!(remove_index_dir(&root).is_err());
+    assert_eq!(fs::read(&foreign)?, b"private data");
+    fs::remove_file(&foreign)?;
+    let path = dir.join("index.db");
+    let old = path.metadata()?.permissions();
+    let mut ro = old.clone();
+    ro.set_readonly(true);
+    fs::set_permissions(&path, ro)?;
+    let result = remove_index_dir(&root);
+    fs::set_permissions(&path, old)?;
+    assert!(result.is_err());
+    assert!(remove_index_dir(&root)?);
+    assert!(!remove_index_dir(&root)?);
+    for (name, data) in preserved.into_iter().zip(content) {
+        assert_eq!(fs::read(dir.join(name))?, data);
+    }
+    fs::write(root.join("demo.py"), "def orbit(): return 2")?;
+    refresh(&root)?;
+    let rebuilt = ask()?;
+    assert!(!rebuilt.repeat_unchanged);
+    assert_eq!(rebuilt.conventions, ["Keep orbit"]);
+    assert!(ask()?.repeat_unchanged);
+    assert_eq!(memory::read_conventions(&root)?.rules, ["Keep orbit"]);
+    assert!(!search(&root, "orbit", 4)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn cleanup_blocks_other_process_reader() -> anyhow::Result<()> {
+    use std::io::{BufRead, Read, Write};
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "ATLAS_TEST_CLEANUP_READER";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.execute_batch("BEGIN; SELECT * FROM revisions;")?;
+        println!("reader ready");
+        std::io::stdout().flush()?;
+        std::io::stdin().read_exact(&mut [0u8])?;
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::write(root.join("demo.py"), "def demo(): return 1")?;
+    refresh(root)?;
+    let db = atlas_core::index_dir(root).join("index.db");
+    let mut child = Command::new(std::env::current_exe()?)
+        .env(CHILD, &db)
+        .args([
+            "--exact",
+            "cleanup_blocks_other_process_reader",
+            "--nocapture",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().contains("reader ready")));
+    let result = remove_index_dir(root);
+    child.stdin.take().unwrap().write_all(b"x")?;
+    assert!(child.wait()?.success());
+    assert!(result.is_err() && db.is_file());
+    assert!(remove_index_dir(root)?);
+    assert!(!remove_index_dir(root)?);
+    Ok(())
+}
+
+#[test]
+fn cleanup_full_requires_current_preview_and_verified_external_memory() -> anyhow::Result<()> {
+    use atlas_core::cleanup;
+    let source = tempfile::tempdir()?;
+    let folder = tempfile::tempdir()?;
+    let dest = tempfile::tempdir()?;
+    let root = atlas_core::project_root(source.path())?;
+    fs::write(root.join("demo.py"), "def orbit(): return 1")?;
+    refresh(&root)?;
+    let dir = atlas_core::index_dir(&root);
+    fs::write(dir.join("memory/notes.txt"), "keep")?;
+    memory::add_convention(&root, "Rule")?;
+    let old = cleanup::full_preview(&root)?;
+    memory::add_convention(&root, "Other")?;
+    assert!(cleanup::delete_data(&root, &old.token, folder.path()).is_err());
+    let plan = cleanup::full_preview(&root)?;
+    assert_eq!(plan.counts.unwrap()["conventions"], 2);
+    assert!(cleanup::delete_data(&root, &plan.token, &dir).is_err());
+    assert!(dir.join("index.db").exists());
+    let file = cleanup::delete_data(&root, &plan.token, folder.path())?;
+    assert!(!dir.join("index.db").exists());
+    assert!(!dir.join("config.json").exists());
+    assert!(dir.join(".gitignore").exists());
+    assert_eq!(fs::read_to_string(dir.join("memory/notes.txt"))?, "keep");
+    let p = memory::backup::preview(dest.path(), &file)?;
+    let choices =
+        serde_json::from_value(serde_json::json!({"token":p["token"],"replace":[],"exact":true}))?;
+    memory::backup::restore(dest.path(), &file, folder.path(), choices)?;
+    assert_eq!(
+        memory::read_conventions(dest.path())?.rules,
+        ["Rule", "Other"]
+    );
+    fs::write(dir.join("memory/decisions.jsonl"), "bad data")?;
+    assert!(cleanup::full_preview(&root).is_err());
+    Ok(())
+}
+
+#[test]
 fn updates_only_changed_files_and_preserves_last_snapshot_on_cancel() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -108,7 +263,8 @@ fn updates_only_changed_files_and_preserves_last_snapshot_on_cancel() {
     );
 
     assert!(remove_index_dir(root).unwrap());
-    assert!(!root.join(".codeatlas").exists());
+    assert!(!root.join(".codeatlas/index.db").exists());
+    assert!(root.join(".codeatlas/config.json").exists());
 }
 
 #[test]

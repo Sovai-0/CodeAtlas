@@ -1,4 +1,5 @@
 pub mod budget;
+pub mod cleanup;
 pub mod delta;
 mod exports;
 pub mod flow;
@@ -65,22 +66,23 @@ pub fn has_index(root: &Path) -> bool {
     index_dir(root).join("index.db").is_file()
 }
 
+/// Clear only SQLite index files. Project memory and settings are never recursive deletion targets.
 pub fn remove_index_dir(root: &Path) -> Result<bool> {
+    let entry = root.symlink_metadata()?;
+    if entry.is_symlink() || is_reparse_point(&entry) {
+        bail!("Refusing cleanup through a linked project");
+    }
     let root = project_root(root)?;
     validate_index_dir(&root)?;
-    let dir = index_dir(&root);
-    match dir.symlink_metadata() {
-        Ok(meta) => {
-            if !meta.is_dir() || meta.is_symlink() || is_reparse_point(&meta) {
-                bail!("Refusing to remove non-regular .codeatlas entry");
-            }
-            std::fs::remove_dir_all(&dir)
-                .with_context(|| format!("Could not remove {}", dir.display()))?;
-            Ok(true)
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err.into()),
+    if !index_dir(&root).try_exists()? {
+        return Ok(false);
     }
+    let plan = cleanup::preview(&root)?;
+    if plan.files.is_empty() {
+        return Ok(false);
+    }
+    cleanup::clear(&root, &plan.token)?;
+    Ok(true)
 }
 
 pub fn watch_relevant(root: &Path, path: &Path) -> bool {

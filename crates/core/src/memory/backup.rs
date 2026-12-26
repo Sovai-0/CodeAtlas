@@ -252,6 +252,40 @@ pub fn export(root: &Path, destination: &Path) -> Result<Value> {
     Ok(json!({"path":path, "count":snapshot.entries.len()}))
 }
 
+// Cleanup holds the writer and memory locks during the final check and export.
+pub(crate) fn cleanup_memory(root: &Path, destination: Option<&Path>) -> Result<Value> {
+    regular_dir(&index_dir(root).join("runtime"))?;
+    let marker = index_dir(root).join(PENDING);
+    index::reject_link(&marker)?;
+    ensure!(
+        !marker.try_exists()?,
+        "Finish interrupted memory recovery first"
+    );
+    let snapshot = Snapshot::local(root)?;
+    let c = &snapshot.conventions;
+    let count = |kind: &str| {
+        snapshot
+            .entries
+            .iter()
+            .filter(|e| e.kind == kind && e.status == "active")
+            .count()
+    };
+    let archived = snapshot
+        .entries
+        .iter()
+        .filter(|e| e.status == "archived")
+        .count()
+        + c.archived_rules.len();
+    let backup = destination
+        .map(|folder| save(&snapshot, &outside(root, folder)?))
+        .transpose()?;
+    Ok(
+        json!({"decisions":count("decision"),"solved":count("solved_bug"),"issues":count("known_issue"),
+        "conventions":c.rules.len()+c.architecture_boundaries.len()+c.preferred_patterns.len(),
+        "archived":archived,"backup":backup}),
+    )
+}
+
 #[derive(Default, Serialize)]
 struct Preview {
     pending: bool,

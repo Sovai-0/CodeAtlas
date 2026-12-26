@@ -97,11 +97,14 @@ fn jsonl_file<T: Serialize>(path: &Path, rows: impl IntoIterator<Item = T>) -> R
     })
 }
 
-pub(crate) fn is_published(root: &Path, revision: u64) -> bool {
-    fs::read(index_dir(root).join("manifest.json"))
+pub(crate) fn published_revision(root: &Path) -> Option<u64> {
+    let path = index_dir(root).join("manifest.json");
+    crate::index::reject_link(&path).ok()?;
+    fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|manifest| manifest["revision"].as_u64() == Some(revision))
+        .and_then(|manifest| manifest["revision"].as_u64())
+        .filter(|revision| *revision < i64::MAX as u64)
 }
 
 /// Fast, lightweight publish executed after index updates (< 5 ms): updates `.gitignore`,
