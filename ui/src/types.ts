@@ -71,6 +71,20 @@ export interface ModeView {
   preview?: { token: string; diff: string; rules: string };
 }
 
+export interface Integration {
+  kind: "mcp" | "path" | "global" | "project";
+  target: string;
+  remove: boolean;
+  project?: string;
+}
+export interface ChangePreview {
+  path: string;
+  action: "add" | "remove" | "unchanged" | "review";
+  diff: string;
+  token: string;
+  updated: boolean;
+}
+
 export interface MemoryStatus {
   mode: Mode | "Unknown";
   path: string;

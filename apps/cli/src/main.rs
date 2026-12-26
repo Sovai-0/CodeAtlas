@@ -1,3 +1,4 @@
+mod integrations;
 mod mcp;
 
 use anyhow::{Context, Result};
@@ -177,6 +178,33 @@ enum Command {
         /// Also add the `codeatlas` CLI binary to your user PATH
         #[arg(long)]
         add_path: bool,
+        /// Apply one reviewed change using the token from --dry-run
+        #[arg(long)]
+        apply: Option<String>,
+    },
+    /// Remove only verified CodeAtlas integrations
+    Disconnect {
+        #[arg(long)]
+        client: Option<String>,
+        /// Global guide ID (codex, claude, gemini, opencode)
+        #[arg(long)]
+        global_guide: Option<String>,
+        /// Local guide (agents, claude, gemini) in --project
+        #[arg(long)]
+        project_guide: Option<String>,
+        /// Remove the owned user PATH entry or symlink
+        #[arg(long)]
+        path: bool,
+        #[arg(long)]
+        dry_run: bool,
+        /// Recheck a single dry-run token
+        #[arg(long)]
+        apply: Option<String>,
+    },
+    /// Inventory integrations and retained data before uninstalling via the OS
+    Uninstall {
+        #[arg(long, required = true)]
+        dry_run: bool,
     },
     /// Check or add the `codeatlas` CLI binary to your user PATH
     Path {
@@ -201,74 +229,8 @@ async fn main() -> Result<()> {
                 .transpose()?;
             return mcp::serve(explicit).await;
         }
-        Command::Setup {
-            client,
-            dry_run,
-            global_guide,
-            add_path,
-        } => {
-            let cli_bin = atlas_core::setup::resolve_cli_binary();
-            let clients = atlas_core::setup::configure_agent_clients(client, &cli_bin, *dry_run)?;
-            let guides = if *global_guide && !*dry_run {
-                let guide_target = if client.eq_ignore_ascii_case("all") {
-                    "all"
-                } else {
-                    "detected"
-                };
-                atlas_core::setup::install_global_agent_guide(guide_target)?
-            } else {
-                Vec::new()
-            };
-            let path_status = if *add_path && !*dry_run {
-                atlas_core::setup::install_cli_to_path(&cli_bin)?
-            } else {
-                atlas_core::setup::cli_path_status(&cli_bin)?
-            };
-            if want_acf {
-                let mut text = format!(
-                    "@atlas setup binary={} dry_run={}\n",
-                    cli_bin.display(),
-                    dry_run
-                );
-                for c in &clients {
-                    let state = if *dry_run {
-                        if c.configured {
-                            "already-configured"
-                        } else {
-                            "would-configure"
-                        }
-                    } else if c.updated {
-                        "updated"
-                    } else {
-                        "unchanged"
-                    };
-                    text.push_str(&format!("- {} [{}] -> {}\n", c.label, state, c.config_path));
-                }
-                for g in &guides {
-                    text.push_str(&format!(
-                        "- guide:{} [{}] -> {}\n",
-                        g.target,
-                        if g.updated { "updated" } else { "unchanged" },
-                        g.path
-                    ));
-                }
-                text.push_str(&format!(
-                    "- path [in_path={} updated={}] -> {}\n",
-                    path_status.in_path, path_status.updated, path_status.install_entry
-                ));
-                if let Some(hint) = &path_status.hint {
-                    text.push_str(&format!("  hint: {hint}\n"));
-                }
-                return print_raw(&text);
-            }
-            let payload = json!({
-                "binary": cli_bin.display().to_string(),
-                "dry_run": dry_run,
-                "clients": clients,
-                "global_guides": guides,
-                "path": path_status,
-            });
-            return print_json_value(&fmt, &payload);
+        Command::Setup { .. } | Command::Disconnect { .. } | Command::Uninstall { .. } => {
+            return integrations::run(&args, &fmt, want_acf);
         }
         Command::Path { install } => {
             let cli_bin = atlas_core::setup::resolve_cli_binary();
@@ -306,7 +268,11 @@ async fn main() -> Result<()> {
     let root = atlas_core::project_root(args.project.as_deref().unwrap_or(Path::new(".")))?;
 
     let output = match args.command {
-        Command::Serve | Command::Setup { .. } | Command::Path { .. } => {
+        Command::Serve
+        | Command::Setup { .. }
+        | Command::Path { .. }
+        | Command::Disconnect { .. }
+        | Command::Uninstall { .. } => {
             unreachable!("handled above")
         }
         Command::Index { rebuild } => {

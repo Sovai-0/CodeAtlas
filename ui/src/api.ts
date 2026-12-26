@@ -17,9 +17,8 @@ export const api = {
     invoke<NonNullable<T.AgentClientStatus["config"]>>("agent_setup_status", { client }),
   checkServer: (client: string, revision: string) =>
     invoke<T.ServerCheck>("check_mcp_server", { client, revision }),
-  connectClients: (client: string) => invoke<T.AgentClientStatus[]>("connect_agent_clients", { client }),
-  installGlobalGuide: (target: string) => invoke<T.GuideResult[]>("install_global_guide", { target }),
-  addCliToPath: () => invoke<T.CliPathStatus>("add_cli_to_path"),
+  integration: (task: T.Integration, apply?: string) =>
+    invoke<T.ChangePreview>("integration_change", { ...task, apply }),
   quit: () => invoke<void>("quit_app"),
   status: () => invoke<T.ProjectStatus>("project_status"),
   startIndex: (root?: string) => invoke<void>("start_index", { root }),
@@ -50,7 +49,6 @@ export const api = {
     invoke<T.ContextResult>("project_context", { query, maxTokens }),
   changes: (limit = 20) => invoke<T.ChangeEntry[]>("project_changes", { limit }),
   metrics: () => invoke<T.Metrics>("project_metrics"),
-  installGuide: (target: string) => invoke<T.GuideResult>("install_agent_guide", { target }),
   pickRoots: async (): Promise<string[]> => {
     const r = await open({ directory: true, multiple: true, title: "Select one or more repository folders" });
     if (Array.isArray(r)) return r.filter((item): item is string => typeof item === "string");

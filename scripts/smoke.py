@@ -420,7 +420,11 @@ def verify_setup_and_global_guides(binary):
 
 
 def main():
+    import disconnect_smoke
+
     binary = Path(sys.argv[1]).resolve(strict=True)
+    with tempfile.TemporaryDirectory() as profile:
+        disconnect_smoke.check(binary, Path(profile))
     verify_setup_and_global_guides(binary)
     with tempfile.TemporaryDirectory(prefix="codeatlas-smoke-") as directory:
         root = Path(directory)

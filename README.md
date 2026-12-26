@@ -91,7 +91,8 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
 
 ### 3. Connect Your Coding Agents
 - **Desktop App:** Open **Connect Agents & CLI**. Choose **Connect** for one client or **Connect all detected** to register `codeatlas serve`. Adding the CLI to `PATH` and installing global instructions are separate actions.
-- If reading settings fails or takes longer than 10 seconds, choose **Retry**. After a partial save, **Retry failed** repeats only the failed writes. Closing the dialog leaves writes in progress.
+- Review the recipients, paths and proposed edits. Uncheck any unwanted changes and choose **Apply selected**. Use **Copy** for manual setup. **Disconnect** removes an unchanged entry created by this installation. Remove project instructions from **Project instructions** and global blocks or PATH separately from **Connect Agents & CLI**.
+- If reading settings fails or takes longer than 10 seconds, choose **Retry**. After a partial save, **Retry failed** previews only the failed writes. Closing the dialog leaves writes in progress.
 - **Or via Terminal CLI:**
   ```sh
   # Auto-detect installed agents (OpenCode, Codex, Claude Code, Antigravity, Cursor, Windsurf, VS Code),
@@ -103,6 +104,12 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
   codeatlas setup --client claude
   codeatlas setup --client codex
   ```
+
+Use `codeatlas setup --client codex --dry-run` or `codeatlas disconnect --client codex --dry-run` to review one change. Replace `--dry-run` with `--apply TOKEN` to require the exact preview. Without either flag the command applies its own fresh plan immediately. Separate previews include `disconnect --global-guide codex --dry-run`, `disconnect --project-guide agents --dry-run` and `disconnect --path --dry-run`. Restart clients and refresh the terminal environment after changes.
+
+Local ownership receipts live in the application configuration directory under `integrations/`. Keep them private. Older entries, manually changed sections and unsupported formats (including JSON with comments) can require manual review. Existing entries are never adopted on a repeated setup. PATH removal checks supported client configurations. Check other scripts and clients yourself before removing it.
+
+`codeatlas uninstall --dry-run` lists integrations and retained data in registered projects. Include `--project DIR` for an extra project. Disconnect desired integrations separately, stop Desktop and MCP, then use the OS uninstaller or remove the portable folder. Project memory and indexes remain.
 
 ---
 

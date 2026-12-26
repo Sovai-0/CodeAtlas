@@ -2,36 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type * as T from "./types";
 
+import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 const READ_TIMEOUT_MS = 10_000;
-
-type Task = { label: string; run: () => Promise<string> };
 type Failure = { task: Task; reason: string };
-
-const clientTask = (client: T.AgentClientStatus): Task => ({
-  label: client.label,
-  async run() {
-    const [result] = await api.connectClients(client.id);
-    if (!result?.configured) throw new Error("Configuration could not be verified.");
-    return client.label + (result.updated ? " configured" : " already configured");
-  },
-});
-
-const guideTask = (guide: T.GlobalGuideStatus): Task => ({
-  label: guide.label + " guide",
-  async run() {
-    const [result] = await api.installGlobalGuide(guide.id);
-    if (!result) throw new Error("No guide was found.");
-    return guide.label + (result.updated ? " guide updated" : " guide already current");
-  },
-});
-
-const pathTask: Task = {
-  label: "CLI PATH",
-  async run() {
-    const result = await api.addCliToPath();
-    return result.hint || (result.updated ? "Added CLI to PATH" : "CLI is already in PATH");
-  },
-};
+const clientTask = (c:T.AgentClientStatus):Task => ({kind:"mcp",target:c.id,label:c.label,remove:false});
+const guideTask = (g:T.GlobalGuideStatus):Task => ({kind:"global",target:g.id,label:g.label+" guide",remove:false});
+const pathTask:Task = {kind:"path",target:"cli",label:"CLI PATH",remove:false};
 
 const configLabels = {
   missing: "Missing", recognized: "Recognized", disabled: "Disabled",
@@ -144,14 +120,20 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
     return () => { active = false; clearTimeout(timer); };
   }, [info, writing, reading, checking, readError, checks]);
 
-  async function write(tasks: Task[], completed: string[] = []) {
+  const [review,setReview] = useState<Task[]>();
+  function write(tasks: Task[], completed: string[] = []) {
+    setSuccess(completed); setFailures([]); setCopy(undefined); setReview(tasks);
+  }
+  async function apply(tasks: Reviewed[]) {
+    const completed = success;
+    setReview(undefined);
     if (pending.current || !tasks.length) return;
     setChecks({});
     setWriting(true);
     setCopy(undefined);
     setFailures([]);
     setSuccess(completed);
-    const work = Promise.allSettled(tasks.map(task => task.run()));
+    const work = Promise.allSettled(tasks.map(applyChange));
     pending.current = work;
     const results = await work;
     pending.current = null;
@@ -160,7 +142,10 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
     const failed: Failure[] = [];
     results.forEach((result, index) => {
       if (result.status === "fulfilled") done.push(result.value);
-      else failed.push({ task: tasks[index], reason: errMsg(result.reason) });
+      else {
+        const {label,kind,target,remove} = tasks[index];
+        failed.push({ task: {label,kind,target,remove}, reason: errMsg(result.reason) });
+      }
     });
     setSuccess(done);
     setFailures(failed);
@@ -188,7 +173,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
     }
   }
 
-  const busy = reading || writing || !!readError || !!checking;
+  const busy = reading || writing || !!readError || !!checking || !!review;
   const detectedClients = info?.clients.filter(c => c.detected && c.config?.state === "missing") ?? [];
   const detectedGuides = info?.global_guides.filter(g => g.detected) ?? [];
 
@@ -209,6 +194,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
       </div>
 
       <div className="setup-feedback">
+        {review && <IntegrationReview tasks={review} onCancel={() => setReview(undefined)} onApply={apply} />}
         {writing ? <p role="status">Saving settings… Closing this window won’t cancel the write.</p> :
           reading && <p role="status">{info ? "Updating settings… Showing the last known status." : "Inspecting local agent configurations…"}</p>}
         {readError && <div className="setup-error" role="alert">
@@ -243,6 +229,7 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
                 <button disabled={busy} onClick={() => void write([pathTask])}>
                   {info.path.in_path ? "Verify PATH" : "Add CLI to PATH"}
                 </button>
+                <button disabled={busy} onClick={() => write([{...pathTask,remove:true}])}>Remove from PATH</button>
               </div>
             </div>
             {info.path.hint && <p className="muted">{info.path.hint}</p>}
@@ -281,8 +268,11 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
                 </div>
                 <div className="repo-card-btns">
                   <button disabled={busy} onClick={() => void copySnippet(c)}>Copy</button>
-                  {c.config?.state === "missing" && <button className="primary" disabled={busy}
-                    onClick={() => void write([clientTask(c)])}>Connect</button>}
+                  {!c.detected && <small>Copy for manual setup</small>}
+                  {c.detected && c.config?.state === "missing" && <button className="primary" disabled={busy}
+                    onClick={() => write([clientTask(c)])}>Connect</button>}
+                  {c.detected && c.config?.state !== "missing" && <button disabled={busy}
+                    onClick={() => write([{...clientTask(c),remove:true}])}>{c.configured ? "Disconnect" : "Compare"}</button>}
                   {c.configured && <button className="primary" disabled={busy || !root}
                     onClick={() => void checkServer(c)}>Check server</button>}
                 </div>
@@ -309,8 +299,9 @@ export function ConnectAgentsModal({ onClose, pending, root }: {
                 </div>
                 <div className="repo-card-btns">
                   <button disabled={busy} onClick={() => void write([guideTask(g)])}>
-                    {g.installed ? "Update block" : "Add block"}
+                    {g.installed ? "Review block" : "Add block"}
                   </button>
+                  {g.installed && <button disabled={busy} onClick={() => write([{...guideTask(g),remove:true}])}>Remove block</button>}
                 </div>
               </div>
             ))}

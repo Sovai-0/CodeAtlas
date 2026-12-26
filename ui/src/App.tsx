@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
+import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
 import { MemoryModes } from "./MemoryModes";
@@ -303,7 +304,7 @@ export default function App() {
             <button className="wide" disabled={removing} onClick={() => {
               setRemovingRoot(null); setCleanupNotice(""); setCleaning(true);
             }}>Manage project data…</button>
-            <GuideInstaller onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
+            <GuideInstaller key={"guide:"+root} project={root} onError={fail} onOpenConnect={() => setShowConnectModal(true)} />
           </section>
         )}
         <div className="grow" />
@@ -539,73 +540,37 @@ function ProjectMemory({ project, onError, onRestore }: { project: string; onErr
   );
 }
 
-function GuideInstaller({ onError, onOpenConnect }: { onError: (e: unknown) => void; onOpenConnect: () => void }) {
-  const [scope, setScope] = useState<"project" | "global">("project");
+function GuideInstaller({ project, onError, onOpenConnect }: { project: string; onError: (e: unknown) => void; onOpenConnect: () => void }) {
   const [target, setTarget] = useState("agents");
-  const [res, setRes] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
-
-  const runInstall = async () => {
-    try {
-      if (scope === "project") {
-        const out = await api.installGuide(target);
-        setRes(`${out.updated ? "Updated" : "Unchanged"}: ${out.path}`);
-      } else {
-        const list = await api.installGlobalGuide(target);
-        setRes(list.map((g) => `${g.updated ? "Updated" : "Unchanged"}: ${g.path}`).join(" · ") || "No targets matched");
-      }
-    } catch (e) {
-      onError(e);
-    } finally {
-      setConfirm(false);
-    }
-  };
-
-  return (
-    <div className="guide">
-      <h4>Agent guide &amp; MCP</h4>
-      <div className="row">
-        <select aria-label="Guide scope" value={scope} onChange={(e) => {
-          const nextScope = e.target.value as "project" | "global";
-          setScope(nextScope);
-          setTarget(nextScope === "project" ? "agents" : "detected");
-          setConfirm(false);
-        }}>
-          <option value="project">Project</option>
-          <option value="global">Global</option>
-        </select>
-        {scope === "project" ? (
-          <select aria-label="Instruction file" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
-            <option value="agents">AGENTS.md</option>
-            <option value="claude">CLAUDE.md</option>
-            <option value="gemini">GEMINI.md</option>
-          </select>
-        ) : (
-          <select aria-label="Global agent rules" value={target} onChange={(e) => { setTarget(e.target.value); setConfirm(false); }}>
-            <option value="detected">All detected</option>
-            <option value="codex">Codex</option>
-            <option value="claude">Claude Code</option>
-            <option value="opencode">OpenCode</option>
-            <option value="gemini">Antigravity</option>
-          </select>
-        )}
-      </div>
-      <div className="row">
-        <button onClick={() => setConfirm(true)}>Add guide block</button>
-        <button className="primary" onClick={onOpenConnect}>Connect MCP</button>
-      </div>
-      {confirm && <div className="guide-confirm">
-        <p className="muted">
-          {scope === "project"
-            ? `Insert marked CodeAtlas block into project ${target.toUpperCase()}.md?`
-            : `Insert marked CodeAtlas block into global (${target}) user instructions?`}
-        </p>
-        <button className="primary" onClick={() => void runInstall()}>Confirm</button>{" "}
-        <button onClick={() => setConfirm(false)}>Cancel</button>
-      </div>}
-      {res && <p className="muted">{res}</p>}
+  const [review, setReview] = useState<Task[]>();
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState("");
+  function show(remove: boolean) {
+    setRes("");
+    setReview([{kind:"project", project, label:"Project guide", target, remove}]);
+  }
+  async function apply([task]: Reviewed[]) {
+    setReview(undefined); setBusy(true);
+    try { setRes(await applyChange(task)); }
+    catch (e) { onError(e); }
+    finally { setBusy(false); }
+  }
+  return <div className="guide">
+    <h4>Project instructions</h4>
+    <select disabled={busy || !!review} aria-label="Instruction file" value={target} onChange={e => { setTarget(e.target.value); setRes(""); }}>
+      <option value="agents">AGENTS.md</option>
+      <option value="claude">CLAUDE.md</option>
+      <option value="gemini">GEMINI.md</option>
+    </select>
+    <div className="row">
+      <button disabled={busy || !!review} onClick={() => show(false)}>Add guide block</button>
+      <button disabled={busy || !!review} onClick={() => show(true)}>Remove block</button>
     </div>
-  );
+    {review && <IntegrationReview tasks={review} onCancel={() => setReview(undefined)} onApply={apply} />}
+    {res && <p role="status">{res}</p>}
+    <button disabled={busy} onClick={onOpenConnect}>Connect MCP</button>
+    <p className="muted">Global guides are available in Connect MCP.</p>
+  </div>;
 }
 
 function GraphTab({ ready, overview, dark, focus, onSelect, onEdge, onError }: {

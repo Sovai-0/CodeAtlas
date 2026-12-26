@@ -175,6 +175,10 @@ button.danger { background: var(--err); color: #fff; border-color: var(--err); f
 .cleanup footer { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 12px; }
 .modal-card[open] { color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; width: min(720px, 95vw); max-height: 90vh; display: flex; flex-direction: column; padding: 18px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32); }
 .modal-head { display: flex; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 10px; }
+.integration-review { padding: 10px; background: var(--surface2); overflow-wrap: anywhere; font-size: 12px; }
+.integration-review .row { flex-wrap: wrap; gap: 6px; }
+.integration-review label { display: block; margin-top: 10px; font-weight: 600; }
+.integration-review pre { white-space: pre-wrap; padding: 8px; background: var(--surface); }
 .setup-feedback { flex: none; max-height: 40vh; overflow-y: auto; overflow-wrap: anywhere; }
 .setup-feedback p { margin: 4px 0 8px; }
 .setup-error { padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--err) 9%, var(--surface)); border: 1px solid var(--err); margin-bottom: 10px; }

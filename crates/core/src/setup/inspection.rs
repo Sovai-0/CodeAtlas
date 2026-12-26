@@ -154,14 +154,6 @@ mod tests {
     fn inspect_client_formats() {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("Мой CLI's").join("codeatlas");
-        let file = dir.path().join("config.toml");
-        let original = "note = '''\n[mcp_servers.codeatlas]\n'''";
-        std::fs::write(&file, original).unwrap();
-        super::super::append_codex_toml(&file, &binary).unwrap();
-        let saved = std::fs::read_to_string(&file).unwrap();
-        assert!(saved.starts_with(original));
-        assert!(super::super::append_codex_toml(&file, &binary).is_err());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
         for client in AgentClient::ALL {
             let snippet = super::super::render_client_snippet(client, &binary);
             assert_eq!(

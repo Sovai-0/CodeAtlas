@@ -294,54 +294,6 @@ pub struct GuideInstall {
     pub updated: bool,
 }
 
-pub(crate) fn upsert_marked_guide(path: &Path, heading: &str, body: &str) -> Result<bool> {
-    let previous = match path.symlink_metadata() {
-        Ok(meta) if !meta.is_file() || meta.is_symlink() || is_reparse_point(&meta) => {
-            bail!("{} must be a regular file", path.display());
-        }
-        Ok(_) => fs::read_to_string(path)?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.into()),
-    };
-    let begin_marker = "<!-- codeatlas:begin -->";
-    let end_marker = "<!-- codeatlas:end -->";
-    let newline = if previous.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let block =
-        format!("{begin_marker}\n{heading}\n\n{body}\n{end_marker}\n").replace('\n', newline);
-
-    if let (Some(start_idx), Some(end_idx)) =
-        (previous.find(begin_marker), previous.find(end_marker))
-    {
-        if start_idx < end_idx {
-            let after_end = end_idx + end_marker.len();
-            let current_slice = &previous[start_idx..after_end];
-            if current_slice == block.trim_end_matches(&['\r', '\n'][..]) {
-                return Ok(false);
-            }
-            let mut replaced = String::with_capacity(previous.len() + block.len());
-            replaced.push_str(&previous[..start_idx]);
-            replaced.push_str(block.trim_end_matches(&['\r', '\n'][..]));
-            replaced.push_str(&previous[after_end..]);
-            text_file(path, &replaced)?;
-            return Ok(true);
-        }
-    }
-
-    let separator = if previous.is_empty() || previous.ends_with(&newline.repeat(2)) {
-        String::new()
-    } else if previous.ends_with(newline) {
-        newline.to_owned()
-    } else {
-        newline.repeat(2)
-    };
-    text_file(path, &format!("{previous}{separator}{block}"))?;
-    Ok(true)
-}
-
 pub fn install_agent_guide(root: &Path, target: &str) -> Result<GuideInstall> {
     let root = project_root(root)?;
     let (label, file) = match target.to_ascii_lowercase().as_str() {
@@ -351,7 +303,15 @@ pub fn install_agent_guide(root: &Path, target: &str) -> Result<GuideInstall> {
         _ => bail!("Select AGENTS.md, CLAUDE.md, or GEMINI.md"),
     };
     let path = root.join(file);
-    let updated = upsert_marked_guide(&path, "## CodeAtlas", GUIDE)?;
+    let updated = crate::setup::changes::execute(
+        "project",
+        label,
+        Some(&root),
+        &crate::setup::resolve_cli_binary(),
+        false,
+        false,
+    )?
+    .updated;
     Ok(GuideInstall {
         target: label.into(),
         path: path.display().to_string(),

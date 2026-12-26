@@ -1,15 +1,16 @@
 use crate::{
-    exports::{upsert_marked_guide, GuideInstall, GLOBAL_GUIDE},
+    exports::{GuideInstall, GLOBAL_GUIDE},
     has_index, project_name, project_root,
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::{
     env, fs,
     path::{Path, PathBuf},
 };
 
+pub mod changes;
 mod inspection;
 pub use inspection::{ClientConfig, ConfigState};
 
@@ -347,32 +348,12 @@ pub fn resolve_cli_binary() -> PathBuf {
                     if cfg!(windows) && candidate != resolved {
                         continue;
                     }
-                    ensure_unix_executable(&resolved);
                     return resolved;
                 }
             }
         }
     }
     PathBuf::from(exe_name)
-}
-
-fn ensure_unix_executable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o111 == 0 {
-                let mut perms = meta.permissions();
-                perms.set_mode(mode | 0o755);
-                let _ = fs::set_permissions(path, perms);
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
 }
 
 fn client_paths(home: &Path, client: AgentClient) -> (PathBuf, PathBuf) {
@@ -512,78 +493,11 @@ fn read_for_inspection(path: &Path) -> Result<String> {
     }
 }
 
-fn append_codex_toml(config_path: &Path, cli_binary: &Path) -> Result<bool> {
-    let mut text = read_for_inspection(config_path)?;
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    if !text.is_empty() {
-        if !text.ends_with('\n') {
-            text.push_str(eol);
-        }
-        text.push_str(eol);
-    }
-    let snippet = render_client_snippet(AgentClient::Codex, cli_binary);
-    text.push_str(&snippet.replace('\n', eol));
-    // Reject duplicate sections and incompatible inline tables before writing.
-    if ClientConfig::parse(AgentClient::Codex, &text, cli_binary).state != ConfigState::Recognized {
-        bail!("Cannot safely append the Codex entry. Review the TOML file.");
-    }
-    write_regular_file(config_path, text.as_bytes())?;
-    Ok(true)
-}
-
-fn upsert_json_client(client: AgentClient, config_path: &Path, cli_binary: &Path) -> Result<bool> {
-    let existing = match fs::read_to_string(config_path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(err.into()),
-    };
-    let mut root_obj: Map<String, Value> = if existing.trim().is_empty() {
-        let mut fresh = Map::new();
-        if client == AgentClient::OpenCode {
-            fresh.insert(
-                "$schema".into(),
-                Value::String("https://opencode.ai/config.json".into()),
-            );
-        }
-        fresh
-    } else {
-        match serde_json::from_str::<Value>(&existing).with_context(|| {
-            format!(
-                "Existing {} is not valid JSON; refusing to overwrite",
-                config_path.display()
-            )
-        })? {
-            Value::Object(map) => map,
-            _ => bail!(
-                "Expected top-level JSON object in {}",
-                config_path.display()
-            ),
-        }
-    };
-
-    let slash = cli_binary.display().to_string().replace('\\', "/");
-    let (container_key, entry_val) = desired_json_entry(client, &slash);
-    let container_val = root_obj
-        .entry(container_key.to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(container_map) = container_val.as_object_mut() else {
-        bail!(
-            "`{container_key}` in {} is not a JSON object",
-            config_path.display()
-        );
-    };
-    if container_map.contains_key("codeatlas") {
-        bail!("Client settings changed. Review the existing CodeAtlas entry.");
-    }
-    container_map.insert("codeatlas".into(), entry_val);
-
-    let mut serialized = serde_json::to_string_pretty(&Value::Object(root_obj))?;
-    serialized.push('\n');
-    write_regular_file(config_path, serialized.as_bytes())?;
-    Ok(true)
-}
-
 fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    publish_file(path, bytes, None)
+}
+
+fn publish_file(path: &Path, bytes: &[u8], expected: Option<&Option<String>>) -> Result<()> {
     if let Ok(meta) = path.symlink_metadata() {
         if meta.is_symlink() || crate::is_reparse_point(&meta) || !meta.is_file() {
             bail!("Refusing to write non-regular file {}", path.display());
@@ -595,6 +509,17 @@ fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     temp.write_all(bytes)?;
     temp.flush()?;
+    if let Some(previous) = expected {
+        anyhow::ensure!(
+            &changes::regular(path)? == previous,
+            "Settings changed. Preview again."
+        );
+        if previous.is_none() {
+            temp.persist_noclobber(path)
+                .context("Could not create settings. Preview again.")?;
+            return Ok(());
+        }
+    }
     temp.persist(path)
         .with_context(|| format!("Failed to save {}", path.display()))?;
     Ok(())
@@ -660,27 +585,9 @@ pub fn configure_agent_clients(
     for client in target_clients {
         let (cfg_path, detect_dir) = client_paths(&home, client);
         let detected = cfg_path.is_file() || detect_dir.is_dir();
-        let mut config = ClientConfig::read(client, &cfg_path, cli_binary);
-        let already = config.state == ConfigState::Recognized;
-        if !already && config.state != ConfigState::Missing {
-            bail!(
-                "Review {} settings before connecting ({:?})",
-                client.label(),
-                config.state
-            );
-        }
-        let updated = if dry_run {
-            !already
-        } else if already {
-            false
-        } else if client == AgentClient::Codex {
-            append_codex_toml(&cfg_path, cli_binary)?
-        } else {
-            upsert_json_client(client, &cfg_path, cli_binary)?
-        };
-        if updated && !dry_run {
-            config = ClientConfig::read(client, &cfg_path, cli_binary);
-        }
+        let change = changes::execute("mcp", client.id(), None, cli_binary, false, dry_run)?;
+        let updated = change.updated || change.action == "add";
+        let config = ClientConfig::read(client, &cfg_path, cli_binary);
         results.push(AgentClientStatus {
             id: client.id().into(),
             label: client.label().into(),
@@ -734,7 +641,8 @@ pub fn inspect_global_guides() -> Result<Vec<GlobalGuideStatus>> {
     let mut out = Vec::new();
     for (id, label, path, dir) in global_guide_targets(&home) {
         let detected = path.is_file() || dir.is_dir();
-        let installed = read_for_inspection(&path)?.contains("<!-- codeatlas:begin -->");
+        let installed =
+            read_for_inspection(&path).is_ok_and(|s| s.contains("<!-- codeatlas:begin -->"));
         out.push(GlobalGuideStatus {
             id: id.into(),
             label: label.into(),
@@ -771,25 +679,17 @@ pub fn install_global_agent_guide(target: &str) -> Result<Vec<GuideInstall>> {
             "Unknown global guide target '{other}'. Expected one of: codex, claude, opencode, gemini, detected, all"
         ),
     };
-
-    let mut installed = Vec::with_capacity(chosen.len());
-    for (id, _, path, dir) in chosen {
-        fs::create_dir_all(&dir)?;
-        let clean_dir = crate::strip_windows_verbatim(dir.canonicalize().unwrap_or(dir));
-        let file_name = path.file_name().context("Missing global guide file name")?;
-        let clean_path = clean_dir.join(file_name);
-        let updated = upsert_marked_guide(
-            &clean_path,
-            "## CodeAtlas (when active in workspace)",
-            GLOBAL_GUIDE,
-        )?;
-        installed.push(GuideInstall {
-            target: id.into(),
-            path: clean_path.display().to_string(),
-            updated,
-        });
-    }
-    Ok(installed)
+    chosen
+        .into_iter()
+        .map(|(id, ..)| {
+            let p = changes::execute("global", id, None, &resolve_cli_binary(), false, false)?;
+            Ok(GuideInstall {
+                target: id.into(),
+                path: p.path,
+                updated: p.updated,
+            })
+        })
+        .collect()
 }
 
 fn dir_in_env_path(target_dir: &Path) -> bool {
@@ -849,119 +749,21 @@ pub fn cli_path_status(cli_binary: &Path) -> Result<CliPathStatus> {
 }
 
 pub fn install_cli_to_path(cli_binary: &Path) -> Result<CliPathStatus> {
-    if !cli_binary.is_file() {
-        bail!("CLI binary not found at {}", cli_binary.display());
+    let p = changes::execute("path", "cli", None, cli_binary, false, false)?;
+    let mut status = cli_path_status(cli_binary)?;
+    status.updated = p.updated;
+    if p.updated && cfg!(windows) {
+        status.hint = Some("Restart your terminal or sign out to refresh PATH.".into());
     }
-    if cfg!(windows) {
-        let dir = cli_binary
-            .parent()
-            .context("CLI binary has no parent directory")?;
-        let updated = windows_add_to_user_path(dir)?;
-        Ok(CliPathStatus {
-            binary: cli_binary.display().to_string(),
-            install_entry: dir.display().to_string(),
-            in_path: true,
-            updated,
-            hint: updated
-                .then(|| "Open a new terminal window for the updated PATH to take effect.".into()),
-        })
-    } else {
-        let home = user_home_dir().context("Could not determine user home directory")?;
-        let bin_dir = home.join(".local").join("bin");
-        fs::create_dir_all(&bin_dir)?;
-        ensure_unix_executable(cli_binary);
-        let link = bin_dir.join("codeatlas");
-        let real_target = cli_binary
-            .canonicalize()
-            .unwrap_or_else(|_| cli_binary.to_path_buf());
-        if real_target == link {
-            return cli_path_status(cli_binary);
-        }
-        let already = link
-            .canonicalize()
-            .ok()
-            .is_some_and(|existing| existing == real_target);
-        if !already {
-            if link.symlink_metadata().is_ok() {
-                fs::remove_file(&link)?;
-            }
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&real_target, &link)
-                .with_context(|| format!("Failed to symlink {}", link.display()))?;
-        }
-        let dir_in_path = dir_in_env_path(&bin_dir);
-        Ok(CliPathStatus {
-            binary: real_target.display().to_string(),
-            install_entry: link.display().to_string(),
-            in_path: dir_in_path,
-            updated: !already,
-            hint: (!dir_in_path).then(|| {
-                "Add ~/.local/bin to your shell profile: export PATH=\"$HOME/.local/bin:$PATH\""
-                    .into()
-            }),
-        })
-    }
+    Ok(status)
 }
 
 #[cfg(windows)]
 fn windows_user_path_contains(dir: &Path) -> Result<bool> {
-    let target = norm_path_key(&dir.display().to_string());
-    let out = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[Environment]::GetEnvironmentVariable('Path', 'User')",
-        ])
-        .output()
-        .context("Failed to query HKCU Environment Path")?;
-    let current = String::from_utf8_lossy(&out.stdout);
-    Ok(current
-        .trim()
-        .split(';')
-        .filter(|s| !s.trim().is_empty())
-        .any(|entry| norm_path_key(entry) == target))
+    changes::path::contains(dir)
 }
-
 #[cfg(not(windows))]
-fn windows_user_path_contains(_dir: &Path) -> Result<bool> {
-    Ok(false)
-}
-
-#[cfg(windows)]
-fn windows_add_to_user_path(dir: &Path) -> Result<bool> {
-    if env::var_os("CODEATLAS_HOME_DIR").is_some() {
-        // Isolated unit-test mode: never mutate the host user's real HKCU\Environment\Path.
-        return Ok(true);
-    }
-    if windows_user_path_contains(dir)? {
-        return Ok(false);
-    }
-    let dir_str = dir.display().to_string();
-    let status = std::process::Command::new("powershell.exe")
-        .env("CODEATLAS_ADD_DIR", &dir_str)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$add = $env:CODEATLAS_ADD_DIR; \
-             $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
-             $parts = @(); if ($cur) { $parts = $cur -split ';' | Where-Object { $_.Trim() -ne '' } }; \
-             if (-not ($parts | Where-Object { $_.TrimEnd('\\','/').ToLowerInvariant() -eq $add.TrimEnd('\\','/').ToLowerInvariant() })) { \
-               $next = (($parts + $add) -join ';'); \
-               [Environment]::SetEnvironmentVariable('Path', $next, 'User'); \
-             }",
-        ])
-        .status()
-        .context("Failed to update HKCU Environment Path")?;
-    if !status.success() {
-        bail!("PowerShell exited with status {status} while updating user PATH");
-    }
-    Ok(true)
-}
-
-#[cfg(not(windows))]
-fn windows_add_to_user_path(_dir: &Path) -> Result<bool> {
+fn windows_user_path_contains(_: &Path) -> Result<bool> {
     Ok(false)
 }
 

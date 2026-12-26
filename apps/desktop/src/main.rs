@@ -934,26 +934,31 @@ async fn check_mcp_server(
 }
 
 #[tauri::command]
-async fn connect_agent_clients(client: String) -> AppResult<Value> {
-    setup_task(move || {
-        let cli_path = atlas_core::setup::resolve_cli_binary();
-        atlas_core::setup::configure_agent_clients(&client, &cli_path, false)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn install_global_guide(target: String) -> AppResult<Value> {
-    setup_task(move || atlas_core::setup::install_global_agent_guide(&target)).await
-}
-
-#[tauri::command]
-async fn add_cli_to_path() -> AppResult<Value> {
-    setup_task(|| {
-        let cli_path = atlas_core::setup::resolve_cli_binary();
-        atlas_core::setup::install_cli_to_path(&cli_path)
-    })
-    .await
+async fn integration_change(
+    workspace: State<'_, Workspace>,
+    kind: String,
+    target: String,
+    project: Option<PathBuf>,
+    remove: bool,
+    apply: Option<String>,
+) -> AppResult<Value> {
+    let local = kind == "project";
+    let action = move |root: Option<&Path>| {
+        let binary = atlas_core::setup::resolve_cli_binary();
+        atlas_core::setup::changes::preview(&kind, &target, root, &binary, remove, apply.as_deref())
+    };
+    if local {
+        with_project(workspace, move |root| {
+            anyhow::ensure!(
+                project.as_deref() == Some(root),
+                "Project changed. Preview again."
+            );
+            action(Some(root))
+        })
+        .await
+    } else {
+        setup_task(move || action(None)).await
+    }
 }
 
 async fn with_project<T, F>(workspace: State<'_, Workspace>, action: F) -> AppResult<Value>
@@ -1147,14 +1152,6 @@ async fn project_metrics(workspace: State<'_, Workspace>) -> AppResult<Value> {
     with_project(workspace, atlas_core::metrics).await
 }
 
-#[tauri::command]
-async fn install_agent_guide(workspace: State<'_, Workspace>, target: String) -> AppResult<Value> {
-    with_project(workspace, move |root| {
-        atlas_core::install_agent_guide(root, &target)
-    })
-    .await
-}
-
 fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -1268,9 +1265,7 @@ fn main() {
             mcp_config_snippet,
             agent_setup_status,
             check_mcp_server,
-            connect_agent_clients,
-            install_global_guide,
-            add_cli_to_path,
+            integration_change,
             project_overview,
             memory_status,
             project_memory,
@@ -1286,7 +1281,6 @@ fn main() {
             project_context,
             project_changes,
             project_metrics,
-            install_agent_guide
         ])
         .run(tauri::generate_context!())
         .expect("CodeAtlas desktop failed");

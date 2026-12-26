@@ -87,16 +87,19 @@ window.__TAURI_INTERNALS__ = {
       });
       return structuredClone(args?.client ? info.clients.find(c => c.id === args.client).config : info);
     }
-    if (cmd === "add_cli_to_path") {
+    if (cmd === "integration_change" && !args.apply) {
+      return {action:args.remove?"remove":"add",path:args.target+".json",token:"verified",diff:"+ managed"};
+    }
+    if (cmd === "integration_change" && args.kind==="path") {
       writes.push("path");
       return new Promise(resolve => { window.finishWrite = () => resolve({updated: true}); });
     }
-    if (cmd === "connect_agent_clients" || cmd === "install_global_guide") {
-      const key = cmd + ":" + (args.client || args.target);
+    if (cmd === "integration_change") {
+      const key = args.kind + ":" + args.target;
       writes.push(key);
       if (key.endsWith(":second") && writes.filter(v => v === key).length === 1)
         throw "File is read-only";
-      return [{configured: true, updated: true}];
+      return {updated: true};
     }
     throw new Error("Unexpected command " + cmd);
   }
@@ -146,16 +149,21 @@ def check(page):
     expect(alert).to_have_count(0)
 
     for label, command in [
-        ("Connect all detected", "connect_agent_clients"),
-        ("Add to all detected", "install_global_guide"),
+        ("Connect all detected", "mcp"),
+        ("Add to all detected", "global"),
     ]:
         page.evaluate("writes.length = 0")
         button(label).click()
+        expect(dialog.locator(".integration-review")).to_contain_text("first.json")
+        expect(dialog.locator(".integration-review")).not_to_contain_text("absent.json")
+        assert page.evaluate("writes.length") == 0
+        button("Apply selected (2)").click()
         expect(dialog.locator(".toast-banner")).to_contain_text("first")
         expect(alert).to_contain_text("second")
         expect(alert).to_contain_text("File is read-only")
         page.evaluate("reads.push('deny')")
         button("Retry failed").click()
+        button("Apply selected (1)").click()
         expect(alert).to_contain_text("out of date")
         expect(dialog).to_contain_text("current")
         expect(dialog).not_to_contain_text("File is read-only")
@@ -167,6 +175,7 @@ def check(page):
         ]
 
     button("Add CLI to PATH").click()
+    button("Apply selected (1)").click()
     expect(dialog).to_contain_text("won’t cancel")
     page.keyboard.press("Escape")
     opener.click()
@@ -189,6 +198,11 @@ def check(page):
     connect = page.get_by_role("button", name="Connect MCP", exact=True)
     connect.click()
     row = dialog.locator(".mcp-row").first
+    button("Disconnect").click()
+    expect(dialog.locator(".integration-review")).to_contain_text("first · remove")
+    button("Cancel").click()
+    expect(dialog.locator(".integration-review")).to_have_count(0)
+    assert "mcp:first" not in page.evaluate("writes")
     for outcome, result in [("timeout", "Timeout"), ("failure", "CLI missing"), ("responding", "7 tools")]:
         page.evaluate("value => window.outcome = value", outcome)
         button("Check server").click()
