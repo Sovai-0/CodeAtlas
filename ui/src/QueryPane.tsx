@@ -49,6 +49,38 @@ function CopyResult({ result }: { result: ContextResult }) {
   </>;
 }
 
+function weak(hit: SearchHit) {
+  return !!hit.reason && hit.reason.split("+").every(part => ["sem", "graph", "memory"].includes(part));
+}
+
+function ExactLookup({ root, onPick }: Pick<Props, "root" | "onPick">) {
+  const [name, setName] = useState("");
+  const [matches, setMatches] = useState<SearchHit[]>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function lookup() {
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setError("");
+    try { setMatches(await api.search(root, name.trim(), 30, true)); }
+    catch (e) { setError(errMsg(e)); }
+    finally { setBusy(false); }
+  }
+  return <div className="notice">
+    Weak evidence. Check the suggested lines or refine the query with a file or symbol name.
+    <form className="query-actions" onSubmit={e => { e.preventDefault(); void lookup(); }}>
+      <input aria-label="Exact symbol name" placeholder="Exact symbol name" value={name} disabled={busy}
+        onChange={e => { setName(e.target.value); setMatches(undefined); setError(""); }} />
+      <button disabled={busy || !name.trim()}>{busy ? "Searching…" : "Find exact symbol"}</button>
+    </form>
+    {error && <span role="alert">{error}</span>}
+    {matches?.length === 0 && <span>No exact match.</span>}
+    {matches?.map(({ node }) => <button key={node.id} onClick={() => onPick(node)}>
+      {node.name} · {node.span.path}:{node.span.start_line}
+    </button>)}
+  </div>;
+}
+
 // One mounted pane per mode and project. Hiding it preserves scroll and pending work.
 export function QueryPane({ mode, root, active, revision, selected, onPick }: Props) {
   const build = mode === "context";
@@ -129,12 +161,16 @@ export function QueryPane({ mode, root, active, revision, selected, onPick }: Pr
             <pre className="code"><code>{context.acf}</code></pre></details>}
         </>}
         {!shown.hits.length && <p>No results.</p>}
+        {shown.hits.length > 0 && <p className="muted">1.00 marks the highest relative score for this query. Scores are not probabilities.</p>}
+        {shown.hits[0] && weak(shown.hits[0]) && <ExactLookup key={shown.id} root={root} onPick={onPick} />}
       </div>
       {shown.hits.map(h => <button key={h.node.id} className="hit" aria-pressed={h.node.id === selected}
         onClick={() => onPick({ ...h.node, span: h.evidence })}>
         <b>{h.node.name}</b><span className="tag">{h.node.kind}</span>
         <span className="muted">{h.evidence.path}:{h.evidence.start_line}</span>
-        <code>{h.snippet}</code><em>{h.reason}</em>
+        <code>{h.snippet}</code><em>{h.score?.toFixed(2)} · {h.reason?.split("+").map(part =>
+          ({ sem: "semantic similarity", bm25: "text match", graph: "graph link", symbol: "symbol", exact: "exact match", event: "event and action" } as Record<string, string>)[part] ?? part
+        ).join(" + ")}</em>{weak(h) && <span className="tag">Weak evidence</span>}
       </button>)}
     </>}
   </div>;

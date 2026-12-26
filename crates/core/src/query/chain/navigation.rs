@@ -18,23 +18,45 @@ pub(super) fn navigation_window(
 
     // A literal variant hit inside a long function can point at a complete
     // match arm. Keep the original window if its end isn't unambiguous.
+    let literal = !first.reason.split('+').any(|signal| signal == "event");
     if line > span.start_line
         && line <= end.min(span.end_line)
-        && span.end_line - span.start_line > 80
+        && (!literal || span.end_line - span.start_line > 80)
     {
-        return event_arm(source, query, line, end.min(span.end_line));
+        return event_arm(
+            source,
+            literal.then_some(query),
+            line,
+            end.min(span.end_line),
+        );
     }
     if line != span.start_line || has_direct_evidence(first) || first.node.kind != "function" {
         return None;
     }
+    if first.node.name.starts_with("default_")
+        && asks_default(&query.to_lowercase())
+        && span.end_line.saturating_sub(line) <= 3
+    {
+        return Some((line, span.end_line));
+    }
+    if first.node.name.starts_with("set_")
+        && candidates
+            .get(1)
+            .is_some_and(|c| c.node.name.starts_with("default_"))
+    {
+        return setter_write(source, &candidates[1], first, query, 24);
+    }
     if span.end_line > end {
         late_guard(source, first, start, end)
     } else {
-        setter_write(source, candidates, query, end - start)
+        candidates
+            .iter()
+            .skip(1)
+            .find_map(|setter| setter_write(source, first, setter, query, end - start))
     }
 }
 
-fn event_arm(source: &str, query: &str, line: u32, end: u32) -> Option<(u32, u32)> {
+fn event_arm(source: &str, query: Option<&str>, line: u32, end: u32) -> Option<(u32, u32)> {
     let mut lines = source
         .lines()
         .skip(line as usize - 1)
@@ -42,7 +64,7 @@ fn event_arm(source: &str, query: &str, line: u32, end: u32) -> Option<(u32, u32
     let head = lines.next()?;
     let (pattern, body) = head.trim().split_once("=>")?;
     let variant = pattern.split([' ', '(', '{']).next()?.rsplit("::").next()?;
-    if body.trim() != "{" || variant != query.trim() || !pattern.contains("::") {
+    if body.trim() != "{" || query.is_some_and(|q| variant != q.trim()) || !pattern.contains("::") {
         return None;
     }
     let indent = head.len() - head.trim_start().len();
@@ -94,19 +116,12 @@ fn late_guard(source: &str, first: &RankedCandidate, start: u32, end: u32) -> Op
     (span.end_line - begin <= end - start).then_some((begin, span.end_line))
 }
 
-fn setter_write(
-    source: &str,
-    candidates: &[RankedCandidate],
-    query: &str,
-    extent: u32,
-) -> Option<(u32, u32)> {
-    let first = candidates.first()?;
-    let span = &first.node.span;
-    // For a weak default/getter hit, use a matching setter already in the
-    // same file. Require a concrete assignment, not just a similar name.
-    let field = first.node.name.strip_prefix("default_")?;
-    let intent = query.to_lowercase();
-    if ![
+pub(in crate::query) fn asks_default(intent: &str) -> bool {
+    intent.contains("default") || intent.contains("умолчани")
+}
+
+pub(in crate::query) fn asks_toggle(intent: &str) -> bool {
+    [
         "disable",
         "enable",
         "toggle",
@@ -119,19 +134,28 @@ fn setter_write(
     ]
     .iter()
     .any(|word| intent.contains(word))
-        || intent.contains("default")
-        || intent.contains("умолчани")
-    {
-        return None;
-    }
+        && !asks_default(intent)
+}
+
+pub(in crate::query) fn setter_write(
+    source: &str,
+    first: &RankedCandidate,
+    setter: &RankedCandidate,
+    query: &str,
+    extent: u32,
+) -> Option<(u32, u32)> {
+    let span = &first.node.span;
+    let field = first.node.name.strip_prefix("default_")?;
     if span.end_line.saturating_sub(span.start_line) > 3 {
         return None;
     }
-    let setter = candidates.iter().skip(1).find(|c| {
-        c.node.span.path == span.path
-            && c.node.kind == "function"
-            && c.node.name.strip_prefix("set_") == Some(field)
-    })?;
+    if setter.node.span.path != span.path
+        || setter.node.kind != "function"
+        || setter.node.name.strip_prefix("set_") != Some(field)
+        || !asks_toggle(&query.to_lowercase())
+    {
+        return None;
+    }
     let target = &setter.node.span;
     let body: Vec<_> = source
         .lines()
@@ -199,7 +223,7 @@ mod tests {
         let read = |hits: &[RankedCandidate], q| navigation_window(source, hits, q, 1, 8);
         assert_eq!(read(&hits, "disable sync"), Some((4, 6)));
         assert_eq!(read(&hits, "как отключить синхронизацию"), Some((4, 6)));
-        assert_eq!(read(&hits, "is sync enabled by default"), None);
+        assert_eq!(read(&hits, "is sync enabled by default"), Some((1, 1)));
         assert_eq!(read(&hits[..1], "disable sync"), None);
         hits[1].node.span.path = "other.rs".into();
         assert_eq!(read(&hits, "disable sync"), None);

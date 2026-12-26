@@ -31,7 +31,8 @@ def check(page, url, bridge):
       const hits = query === 'empty' ? [] : Array.from({length:30}, (_,i) => {
         const name = query + '-' + i;
         const evidence = {path:name+'.rs', start_line:1, end_line:2};
-        return {node:{id:name,name,kind:'function',span:evidence}, evidence,snippet:'fn '+name};
+        return {node:{id:name,name,kind:'function',span:evidence}, evidence,snippet:'fn '+name,
+          score:1,reason:query==='fresh'?'sem+graph':'exact'};
       });
       return cmd === 'project_search' ? hits :
         {hits,query,acf:query+' ACF',revision:rev,indexed_at:1,estimated_tokens:15,max_tokens:maxTokens};
@@ -162,5 +163,13 @@ def check(page, url, bridge):
     submit(task, "fresh")
     expect(pane).to_contain_text("fresh ACF")
     assert calls("context")[-1]["project"] == "second"
+    expect(pane).to_contain_text("highest relative score")
+    expect(pane).to_contain_text("Weak evidence")
+    expect(pane).to_contain_text("semantic similarity + graph link")
+    pane.get_by_label("Exact symbol name").fill("resolve")
+    pane.get_by_text("Find exact symbol").click()
+    expect(pane).to_contain_text("resolve-0.rs")
+    assert calls("search")[-1]["exact"] and calls("search")[-1]["project"] == "second"
+    expect(pane).to_contain_text("fresh ACF")
     assert "winner" not in page.evaluate("JSON.stringify([localStorage,sessionStorage])")
     print("Query tabs, revision, graph input, clipboard and project isolation passed.")

@@ -243,6 +243,10 @@ codeatlas install-guide --global --confirm detected
 
 ---
 
+### Reproducible symbol vectors
+
+Set `"stable_symbol_vectors": true` in the project's existing `.codeatlas/config.json` and run `codeatlas update`. This optional mode embeds each code symbol individually so neighboring passages cannot change its vector during incremental updates. It requires the local semantic model and semantic search. Switching either way regenerates symbol vectors once. Ranking, reading cost and indexing time can change. The default is `false` (batched). Memory embeddings are unchanged.
+
 ## The 7 MCP Tools
 
 CodeAtlas deliberately keeps its MCP surface compact (**7 tools**) so tool schemas never bloat your agent's system prompt:

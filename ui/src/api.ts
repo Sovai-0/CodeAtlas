@@ -44,7 +44,7 @@ export const api = {
   projectIgnore: (apply?: string) =>
     invoke<{ path: string; diff: string; token: string }>("project_ignore", { apply }),
   graph: (project: string, req: T.GraphRequest) => invoke<T.GraphData>("project_graph", { project, ...req }),
-  search: (project: string, query: string, limit = 30) => invoke<T.SearchHit[]>("project_search", { project, query, limit }),
+  search: (project: string, query: string, limit = 30, exact = false) => invoke<T.SearchHit[]>("project_search", { project, query, limit, exact }),
   source: (project: string, path: string, startLine?: number, endLine?: number) =>
     invoke<T.SourceResult>("project_source", { project, path, startLine, endLine }),
   context: (project: string, query: string, maxTokens: number) =>

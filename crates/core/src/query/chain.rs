@@ -909,7 +909,7 @@ pub(crate) fn exact_target_is_explicit(candidates: &[RankedCandidate]) -> bool {
     })
 }
 
-mod navigation;
+pub(super) mod navigation;
 use navigation::navigation_window;
 
 /// Computes AST-aligned `[read]` spans:

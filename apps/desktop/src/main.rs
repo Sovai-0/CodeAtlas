@@ -1132,9 +1132,16 @@ async fn project_search(
     project: String,
     query: String,
     limit: Option<usize>,
+    exact: Option<bool>,
 ) -> AppResult<Value> {
     with_project(workspace, move |root| {
         check_query_root(root, &project)?;
+        if exact.unwrap_or(false) {
+            let mut hits =
+                atlas_core::search_filtered(root, &query, "symbol", limit.unwrap_or(30))?;
+            hits.retain(|hit| hit.node.name.eq_ignore_ascii_case(query.trim()));
+            return Ok(hits);
+        }
         atlas_core::search(root, &query, limit.unwrap_or(30))
     })
     .await

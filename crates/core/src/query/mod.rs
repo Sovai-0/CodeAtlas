@@ -549,6 +549,7 @@ pub(crate) fn build_context(
     let detail_key =
         serde_json::to_string(&("context-v10", level.as_str(), max_tokens, scope_paths))?;
     let mut query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
+    query_key.push_str(":ranking-v6");
     // Invalidate L2 read plans and repeat shortcuts, not delivered symbol fingerprints.
     if level == ContextLevel::L2 {
         query_key.push_str(":read-v3");

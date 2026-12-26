@@ -150,6 +150,7 @@ pub struct Config {
     pub max_file_bytes: u64,
     pub auto_update: bool,
     pub semantic_search: bool,
+    pub stable_symbol_vectors: bool,
 }
 
 impl Default for Config {
@@ -159,6 +160,7 @@ impl Default for Config {
             max_file_bytes: 1_048_576,
             auto_update: true,
             semantic_search: true,
+            stable_symbol_vectors: false,
         }
     }
 }
@@ -549,7 +551,24 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     }
 
     let first = previous.revision == 0 || schema_migrated;
-    if !first && change.parsed + change.removed == 0 && !force_rebuild && !upgrade_analysis {
+    // A mode transition rewrites every vector in this transaction, even when
+    // the source tree hasn't changed. A failed transition rolls back together.
+    let vector_mode_changed = config.semantic_search
+        && txn
+            .query_row("SELECT card_hash FROM symbol_vectors LIMIT 1", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()?
+            .is_some_and(|hash| hash.starts_with("single:") != config.stable_symbol_vectors);
+    if vector_mode_changed && !semantic::is_semantic_available() {
+        bail!("Changing symbol vector mode requires the local semantic model");
+    }
+    if !first
+        && !vector_mode_changed
+        && change.parsed + change.removed == 0
+        && !force_rebuild
+        && !upgrade_analysis
+    {
         txn.commit()?;
         if exports::published_revision(&root) != Some(previous.revision) {
             exports::publish(&root, &db, &previous)?;
@@ -601,10 +620,11 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                 }
             }
         }
-        change.embedded_symbols = semantic::sync_symbol_vectors(
+        change.embedded_symbols = semantic::sync_symbol_vectors_with_mode(
             &txn,
             &nodes,
             &callees_by_source,
+            config.stable_symbol_vectors,
             job.cancelled,
             |done, total_pending| {
                 job.report(
@@ -615,6 +635,12 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                 );
             },
         )?;
+        if vector_mode_changed && txn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM symbol_vectors WHERE (card_hash LIKE 'single:%') != ?1)",
+            [config.stable_symbol_vectors], |row| row.get::<_, bool>(0)
+        )? {
+            bail!("Incomplete symbol vector mode change");
+        }
     }
 
     change.files = analyses.len();

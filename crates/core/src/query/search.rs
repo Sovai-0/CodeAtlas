@@ -350,6 +350,153 @@ fn prioritize_lexical_words(words: &[String], raw_query: &str) -> Vec<String> {
     high.into_iter().chain(normal).chain(low).collect()
 }
 
+// Map a described window transition onto identifiers already in the FTS index.
+// A close operation alone is common in unrelated dialogs and file handlers.
+fn hides_on_close(query: &str) -> bool {
+    let has = |terms: &[&str]| terms.iter().any(|term| query.contains(term));
+    has(&["window", "окн", "окош", "tray", "трей"])
+        && has(&["clos", "закры"])
+        && has(&[
+            "hid",
+            "minimiz",
+            "tray",
+            "трей",
+            "скры",
+            "пряч",
+            "сворач",
+            "сверн",
+        ])
+        && !query
+            .split_whitespace()
+            .any(|w| matches!(w, "don't" | "doesn't" | "not" | "не" | "without" | "без"))
+}
+
+fn close_handler(body: &str) -> Option<usize> {
+    let mut lines = body.lines().enumerate();
+    while let Some((index, text)) = lines.next() {
+        let head = text.trim().to_lowercase();
+        if !(head.contains("close") || head.contains("closing"))
+            || !head.contains("window")
+            || !head.contains('{')
+            || head.starts_with("//")
+        {
+            continue;
+        }
+        let indent = text.len() - text.trim_start().len();
+        for (_, line) in lines.clone() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if line.len() - line.trim_start().len() <= indent {
+                break;
+            }
+            let line = line.trim().to_lowercase();
+            if !line.starts_with("//") && (line.contains(" hide(") || line.contains(" minimize(")) {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn prefer_setting(
+    db: &Connection,
+    query: &str,
+    ranked: &mut [(f64, RankedCandidate)],
+) -> Result<()> {
+    use super::chain::navigation::{asks_default, asks_toggle, setter_write};
+    let [(_, first), (_, second), ..] = ranked else {
+        return Ok(());
+    };
+    if has_direct_evidence(first) || first.reason.contains("exact") {
+        return Ok(());
+    }
+    let choice = if asks_default(query) {
+        // A default and its corresponding setter must corroborate each other.
+        ranked.iter().take(4).position(|(_, candidate)| {
+            let Some(field) = candidate.node.name.strip_prefix("default_") else {
+                return false;
+            };
+            candidate.reason.contains("sem")
+                && ranked.iter().take(4).any(|(_, other)| {
+                    other.node.name.strip_prefix("set_") == Some(field)
+                        && other.reason.contains("sem")
+                        && (other.score - candidate.score).abs() <= 0.10
+                })
+        })
+    } else if first.node.language == "Rust"
+        && asks_toggle(query)
+        && first.node.name.starts_with("default_")
+        && second.score >= 0.90
+        && first.node.span.path == second.node.span.path
+        && second.node.name.starts_with("set_")
+        && !has_direct_evidence(second)
+    {
+        super::stored_file(db, &first.node.span.path)?
+            .and_then(|(_, text, _)| setter_write(&text, first, second, query, 24).map(|_| 1))
+    } else {
+        None
+    };
+    if let Some(index) = choice.filter(|&i| i > 0) {
+        // Retain every other candidate's relative order and the cutoff scores.
+        for i in (1..=index).rev() {
+            let (before, after) = ranked.split_at_mut(i);
+            std::mem::swap(&mut before[i - 1].1, &mut after[0].1);
+        }
+        for (score, candidate) in &mut ranked[..=index] {
+            candidate.score = *score;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ranking_prefers_confirmed_setting_changes_and_preserves_defaults() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE files(path,language,text,hash);
+        INSERT INTO files VALUES('prefs.rs','Rust','fn default_alerts() -> bool { true }
+fn set_alerts(active: bool) {
+    cfg.alerts = active;
+}', 'test');",
+    )?;
+    let hit = |name: &str, start, end, score| {
+        (
+            score,
+            RankedCandidate {
+                node: Node {
+                    name: name.into(),
+                    kind: "function".into(),
+                    language: "Rust".into(),
+                    span: atlas_contract::Span {
+                        path: "prefs.rs".into(),
+                        start_line: start,
+                        end_line: end,
+                    },
+                    ..Default::default()
+                },
+                score,
+                reason: "sem".into(),
+                lexical_terms: 0,
+                evidence_line: start,
+            },
+        )
+    };
+    let mut pair = [
+        hit("default_alerts", 1, 1, 1.0),
+        hit("set_alerts", 2, 4, 0.95),
+    ];
+    prefer_setting(&db, "disable alerts", &mut pair)?;
+    assert_eq!(pair[0].1.node.name, "set_alerts");
+    assert_eq!(pair[0].1.score, 1.0);
+    prefer_setting(&db, "оповещения по умолчанию", &mut pair)?;
+    assert_eq!(pair[0].1.node.name, "default_alerts");
+    pair[0].1.reason = "exact".into();
+    prefer_setting(&db, "disable alerts", &mut pair)?;
+    assert_eq!(pair[0].1.node.name, "default_alerts");
+    Ok(())
+}
+
 /// 5-Signal Reciprocal Rank Fusion (RRF) Hybrid Search:
 /// 1) Indexed Exact & Prefix Symbol Match (+ inline snake_case / camelCase identifier boost)
 /// 2) AST-Aware FTS5 BM25 Search
@@ -654,6 +801,61 @@ pub(crate) fn search_hybrid(
         )?;
 
         let mut fts_rows = Vec::new();
+        if hides_on_close(&lower) && !sources.values().any(|s| s.contains("exact")) {
+            // File chunks are inserted consecutively. Include the next chunk
+            // for handlers crossing the boundary, never a different file.
+            let mut stmt=db.prepare_cached(
+                "SELECT a.path, a.line, a.body, b.body FROM text_search a
+                 LEFT JOIN text_search b ON b.rowid=a.rowid+1 AND b.node_id=a.node_id AND b.line>a.line
+                 WHERE a.body MATCH 'window* AND clos*' AND a.node_id LIKE 'file:%'
+                 ORDER BY a.rank LIMIT ?1"
+            )?;
+            let rows = stmt.query_map([limit * 3], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (path, start, mut body, next) = row?;
+                if !path_in_scope(&path, scope_paths) {
+                    continue;
+                }
+                let count = body.lines().count();
+                if let Some(next) = next {
+                    body.push('\n');
+                    body.push_str(&next);
+                }
+                let Some(offset) = close_handler(&body) else {
+                    continue;
+                };
+                if offset >= count {
+                    continue;
+                }
+                let line = start + offset as u32;
+                let Some(node) = span_lookup
+                    .query_row(params![path, line], row_json::<Node>)
+                    .optional()?
+                else {
+                    continue;
+                };
+                if node.kind == "file" || is_supporting_node(&node) {
+                    continue;
+                }
+                let id = node.id.clone();
+                sources.entry(id.clone()).or_default().insert("event");
+                line_hints.insert(id.clone(), line);
+                lexical_terms.insert(id.clone(), 3);
+                // One contribution per handler, regardless of overlapping FTS rows.
+                let score = rrf_scores.entry(id.clone()).or_default();
+                // All three terms are confirmed in one handler. Use the same
+                // conjunction weight as a multi-term FTS hit below.
+                *score = score.max(3.0 * 1.45 / (rrf_k + 1.0));
+                node_cache.insert(id, node);
+            }
+        }
         let diagnostic = diagnostic_terms(query);
         if !diagnostic.is_empty() {
             let predicate = diagnostic
@@ -796,6 +998,12 @@ pub(crate) fn search_hybrid(
             node_cache.insert(node.id.clone(), node);
         }
         for (id, (contrib, line, terms)) in best_fts {
+            if sources
+                .get(&id)
+                .is_some_and(|signals| signals.contains("event"))
+            {
+                continue;
+            }
             *rrf_scores.entry(id.clone()).or_default() += contrib;
             sources.entry(id.clone()).or_default().insert("bm25");
             line_hints.insert(id.clone(), line);
@@ -923,6 +1131,36 @@ pub(crate) fn search_hybrid(
         }
     }
 
+    // A whole name plus an independent module term can corroborate a lexical
+    // hit that missed the graph cutoff. Do not propagate it to unrelated callers.
+    if !symbol_only && !semantic_only && lexical_words.len() > 1 {
+        for (id, score) in &mut rrf_scores {
+            let Some(signals) = sources.get(id) else {
+                continue;
+            };
+            if !signals.contains("symbol") || !signals.contains("bm25") || signals.contains("graph")
+            {
+                continue;
+            }
+            let Some(node) = node_cache.get(id) else {
+                continue;
+            };
+            if !is_supporting_node(node)
+                && lexical_words
+                    .iter()
+                    .any(|word| node.name.eq_ignore_ascii_case(word))
+                && node.span.path.split(['/', '.', '_', '-']).any(|part| {
+                    !node.name.eq_ignore_ascii_case(part)
+                        && lexical_words
+                            .iter()
+                            .any(|other| part.eq_ignore_ascii_case(other))
+                })
+            {
+                *score += (1.35 - 0.95) / (rrf_k + 2.0);
+            }
+        }
+    }
+
     // --- Signal 5: Project Memory Anchor Boost ---
     if let Some(root) = root_opt {
         if let Ok(mem_hits) = memory::search_memory(root, Some(db), &normalized, &[], 4) {
@@ -1023,6 +1261,9 @@ pub(crate) fn search_hybrid(
             .then(a.1.evidence_line.cmp(&b.1.evidence_line))
     });
 
+    if !symbol_only && !semantic_only && !test_requested {
+        prefer_setting(db, &lower, &mut ranked)?;
+    }
     // Mixed requests can keep one directly matched test without letting it displace code.
     let verification_candidate = if implementation_first && asks_for_tests {
         ranked

@@ -113,7 +113,7 @@ export interface GraphRequest {
   kind: GraphKind; center?: string; depth?: number; limit?: number;
   query?: string; language?: string; confidence?: Confidence; group?: string;
 }
-export interface SearchHit { node: GraphNode; snippet: string; reason: string; evidence: Span }
+export interface SearchHit { node: GraphNode; snippet: string; reason: string; evidence: Span; score?: number }
 export interface SourceResult { path: string; language: string; start_line: number; end_line: number; text: string; stale: boolean }
 export interface ContextResult {
   query: string; level?: string; max_tokens: number; estimated_tokens: number; acf?: string; hits: SearchHit[];

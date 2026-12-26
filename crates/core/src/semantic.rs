@@ -337,6 +337,17 @@ pub fn sync_symbol_vectors(
     nodes: &BTreeMap<String, Node>,
     callees_by_source: &BTreeMap<String, Vec<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
+    on_progress: impl FnMut(usize, usize),
+) -> Result<usize> {
+    sync_symbol_vectors_with_mode(txn, nodes, callees_by_source, false, cancelled, on_progress)
+}
+
+pub(crate) fn sync_symbol_vectors_with_mode(
+    txn: &Transaction<'_>,
+    nodes: &BTreeMap<String, Node>,
+    callees_by_source: &BTreeMap<String, Vec<String>>,
+    stable: bool,
+    cancelled: &std::sync::atomic::AtomicBool,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<usize> {
     if !is_semantic_available() {
@@ -366,7 +377,10 @@ pub fn sync_symbol_vectors(
             .get(&node.id)
             .map(|list| list.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        let (card, hash) = build_symbol_card(node, &callees);
+        let (card, mut hash) = build_symbol_card(node, &callees);
+        if stable {
+            hash.insert_str(0, "single:");
+        }
         if existing.get(&node.id).is_some_and(|old| old == &hash) {
             continue;
         }
@@ -393,7 +407,9 @@ pub fn sync_symbol_vectors(
     let mut ins = txn.prepare(
         "INSERT OR REPLACE INTO symbol_vectors(node_id, path, card_hash, dims, vector) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for chunk in pending.chunks(BATCH_SIZE) {
+    // Dynamic INT8 inference can depend on other passages in the batch.
+    // Keep memory embeddings and the default indexing path unchanged.
+    for chunk in pending.chunks(if stable { 1 } else { BATCH_SIZE }) {
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             anyhow::bail!("Indexing cancelled");
         }

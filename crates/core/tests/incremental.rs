@@ -452,6 +452,45 @@ fn readers_keep_the_previous_revision_during_publish() {
 }
 
 #[test]
+fn stable_symbol_vectors_match_after_incremental_updates() -> anyhow::Result<()> {
+    if !semantic::is_semantic_available() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let file = root.join("billing.py");
+    fs::write(&file, "def charge(amount): return amount\n")?;
+    refresh(root)?;
+    let mut cfg = atlas_core::Config::read(root)?;
+    assert!(!cfg.stable_symbol_vectors);
+    cfg.stable_symbol_vectors = true;
+    cfg.write(root)?;
+    assert!(refresh(root)?.embedded_symbols > 0);
+    assert_eq!(refresh(root)?.embedded_symbols, 0);
+    fs::write(&file,"def charge(amount): return amount\ndef apply_discount(amount, percent): return amount * percent\n")?;
+    let updated = refresh(root)?;
+    let vectors = |root: &Path| -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+        let db = rusqlite::Connection::open(root.join(".codeatlas/index.db"))?;
+        let mut stmt=db.prepare("SELECT node_id,vector FROM symbol_vectors WHERE card_hash LIKE 'single:%' ORDER BY node_id")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let incremental = vectors(root)?;
+    assert!(updated.embedded_symbols > 0 && updated.embedded_symbols < incremental.len());
+    let cold = tempfile::tempdir()?;
+    fs::copy(file, cold.path().join("billing.py"))?;
+    fs::create_dir(cold.path().join(".codeatlas"))?;
+    cfg.write(cold.path())?;
+    refresh(cold.path())?;
+    assert_eq!(incremental, vectors(cold.path())?);
+    cfg.stable_symbol_vectors = false;
+    cfg.write(root)?;
+    assert_eq!(refresh(root)?.embedded_symbols, incremental.len());
+    assert!(vectors(root)?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn semantic_search_memory_staleness_delta_flow_and_handoff_work_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -1107,6 +1146,72 @@ fn prisma_upgrade_recovers_mutations_with_line_evidence_and_lexical_scope() {
         .all(|span| span.path == "service.ts"));
     assert!(!format::render_context_acf(&scoped).contains("schema.prisma"));
     assert_eq!(scoped.missing_evidence.as_deref(), Some("write"));
+}
+
+#[test]
+fn ranking_finds_window_action_across_text_chunks() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let arm="        WindowAction::Closing { .. } => {\n            persist_layout();\n            window.hide();\n        }";
+    let source = format!(
+        "fn dispatch_event() {{\n{}    match action {{\n{arm}\n        _ => {{}}\n    }}\n}}",
+        "    prepare();\n".repeat(29)
+    );
+    fs::write(root.join("viewer.rs"), &source)?;
+    fs::write(
+        root.join("dialog.ts"),
+        "export function close() { dialog.dismiss(); }",
+    )?;
+    fs::write(
+        root.join("storage.py"),
+        "def close():\n    stream.close()\n",
+    )?;
+    refresh(root)?;
+    for query in [
+        "где окно скрывается при закрытии",
+        "hide the window on close",
+    ] {
+        let pack = build_context_pack(root, query, ContextLevel::L2, 1200, None, None, &[])?;
+        assert_eq!(
+            pack.items[0].node.name,
+            "dispatch_event",
+            "{query} {}",
+            format::render_context_acf(&pack)
+        );
+        let read = &pack.read_spans[0];
+        assert_eq!(read.path, "viewer.rs");
+        assert_eq!(
+            source
+                .lines()
+                .take(read.end_line as usize)
+                .skip(read.start_line as usize - 1)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            arm
+        );
+    }
+    for q in [
+        "close modal without hiding window",
+        "не скрывать окно при закрытии",
+        "close",
+    ] {
+        assert!(search(root, q, 10)?
+            .iter()
+            .all(|hit| !hit.reason.contains("event")));
+    }
+    for path in ["dialog.ts", "storage.py"] {
+        let pack = build_context_pack(
+            root,
+            &format!("{path}:close"),
+            ContextLevel::L2,
+            1200,
+            None,
+            None,
+            &[],
+        )?;
+        assert_eq!(pack.items[0].node.span.path, path);
+    }
+    Ok(())
 }
 
 #[test]
