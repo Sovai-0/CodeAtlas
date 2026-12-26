@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod budget;
 pub mod cleanup;
 pub mod delta;

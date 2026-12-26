@@ -22,7 +22,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -526,6 +526,18 @@ impl Atlas {
     }
 
     async fn root(
+        &self,
+        project: Option<&str>,
+        context: &RequestContext<RoleServer>,
+    ) -> std::result::Result<PathBuf, ErrorData> {
+        let root = self.resolve_root(project, context).await?;
+        if let Some(selected) = context.extensions.get::<SelectedProject>() {
+            let _ = selected.0.set(root.clone());
+        }
+        Ok(root)
+    }
+
+    async fn resolve_root(
         &self,
         project: Option<&str>,
         context: &RequestContext<RoleServer>,
@@ -1090,8 +1102,76 @@ impl Atlas {
     }
 }
 
+// Scope the resolved project to one request, including concurrent calls on different roots.
+#[derive(Clone, Default)]
+struct SelectedProject(Arc<std::sync::OnceLock<PathBuf>>);
+
+fn diagnostic() -> bool {
+    std::env::var_os("CODEATLAS_DIAGNOSTIC").is_some_and(|s| s == "1")
+}
+
 #[tool_handler]
 impl ServerHandler for Atlas {
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        let start = Instant::now();
+        context.peer.set_peer_info(request.clone());
+        let result = self.negotiate_initialize(&request);
+        if !diagnostic() {
+            atlas_core::activity::record(
+                "initialize",
+                Some(&request.client_info.name),
+                self.fixed_root().as_deref(),
+                start,
+                result.is_err().then_some("protocol"),
+            );
+        }
+        result
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        use rmcp::model::CallToolResponse;
+        let start = Instant::now();
+        let operation = match request.name.as_ref() {
+            "atlas_context" => "atlas_context",
+            "atlas_inspect" => "atlas_inspect",
+            "atlas_search" => "atlas_search",
+            "atlas_delta" => "atlas_delta",
+            "atlas_memory" => "atlas_memory",
+            "atlas_handoff" => "atlas_handoff",
+            "atlas_refresh" => "atlas_refresh",
+            _ => "unknown_tool",
+        };
+        let client = context.client_info().map(|c| c.name);
+        let selected = SelectedProject::default();
+        context.extensions.insert(selected.clone());
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let result = Self::tool_router().call(call).await;
+        let error = match &result {
+            Err(e) => Some(match e.code.0 {
+                -32602 => "invalid_params",
+                -32601 => "unknown_tool",
+                _ => "internal_error",
+            }),
+            Ok(CallToolResponse::Complete(r)) if r.is_error == Some(true) => Some("tool_error"),
+            _ => None,
+        };
+        atlas_core::activity::record(
+            operation,
+            client.as_deref(),
+            selected.0.get().map(PathBuf::as_path),
+            start,
+            error,
+        );
+        result
+    }
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("codeatlas", env!("CARGO_PKG_VERSION")))
@@ -1104,6 +1184,7 @@ impl ServerHandler for Atlas {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        let start = Instant::now();
         // Codex starts stdio servers in the chat's working directory. Other clients
         // may need the tools to select an indexed workspace with `project`.
         let codex_without_roots = context
@@ -1124,6 +1205,15 @@ impl ServerHandler for Atlas {
         {
             result.ttl_ms = Some(0);
             result.cache_scope = Some(CacheScope::Public);
+        }
+        if !diagnostic() {
+            atlas_core::activity::record(
+                "tools/list",
+                context.client_info().as_ref().map(|c| c.name.as_str()),
+                self.fixed_root().as_deref(),
+                start,
+                None,
+            );
         }
         Ok(result)
     }

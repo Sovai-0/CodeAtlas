@@ -24,6 +24,13 @@ window.reads = [];
 window.writes = [];
 window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
+    if (cmd === "local_activity") {
+      const state = window.logState ??= {enabled:false, events:[]};
+      if (args.action === "enable") state.enabled = true;
+      if (args.action === "disable") state.enabled = false;
+      if (args.action === "clear") state.events = [];
+      return structuredClone(state);
+    }
     if (cmd === "recent_projects") return [{name: "Sample", root: "sample"}];
     if (cmd === "open_project") return args.root;
     if (cmd === "project_status") return {phase: "idle"};
@@ -105,6 +112,41 @@ window.__TAURI_INTERNALS__ = {
   }
 };
 """
+
+
+def check_activity(page):
+    panel = page.locator(".activity")
+    panel.get_by_text("Enable logging").click()
+    expect(panel).to_contain_text("atlas_context")
+    page.evaluate("""() => {
+      const event = (operation, duration_us, project, client, error = null, age = 0) =>
+        ({operation, client, project, duration_us, error, time:Date.now()-age});
+      window.logState.events = [
+        event("initialize",10,null,"codex"),
+        event("tools/list",20,null,"codex"),
+        event("diagnostic",100,null,"CodeAtlas","timeout"),
+        event("atlas_delta",5000,"second",null,null,7200000),
+        event("atlas_search",1000,"sample","codex"),
+        event("atlas_context",3000,"sample","codex","invalid_params")
+      ];
+    }""")
+    expect(panel).to_contain_text("3 tool calls", timeout=9000)
+    expect(panel).to_contain_text("2 active projects")
+    expect(panel).to_contain_text("1 error")
+    expect(panel).to_contain_text("3 ms")
+    panel.locator("summary").click()
+    expect(panel).to_contain_text("invalid_params")
+    expect(panel).to_contain_text("timeout")
+    panel.get_by_label("Activity period").select_option("1")
+    expect(panel).to_contain_text("2 ms")
+    panel.get_by_label("Activity client").select_option("codex")
+    panel.get_by_label("Activity project").select_option("second")
+    expect(panel).to_contain_text("0 tool calls")
+    panel.get_by_text("Clear history").click()
+    panel.get_by_text("Clear all projects").click()
+    expect(panel).to_contain_text("Event details (0)")
+    panel.get_by_text("Disable logging").click()
+    expect(panel).to_contain_text("Recording off")
 
 
 def check(page):
@@ -349,6 +391,7 @@ def main():
             page = browser.new_page(viewport={"width": 750, "height": 540})
             page.add_init_script(BRIDGE)
             page.goto(f"http://127.0.0.1:{server.server_port}")
+            check_activity(page)
             check(page)
             print("Connection dialog smoke tests passed.")
         finally:

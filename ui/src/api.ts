@@ -3,6 +3,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type * as T from "./types";
 
 export const api = {
+  activity: (action: "read" | "enable" | "disable" | "clear") =>
+    invoke<{enabled: boolean; events: T.ActivityEvent[]}>("local_activity", { action }),
   recentProjects: () => invoke<T.RecentProject[]>("recent_projects"),
   openProject: (root: string) => invoke<string>("open_project", { root }),
   watchProjects: (roots: string[]) => invoke<string[]>("watch_projects", { roots }),

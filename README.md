@@ -111,6 +111,16 @@ Local ownership receipts live in the application configuration directory under `
 
 `codeatlas uninstall --dry-run` lists integrations and retained data in registered projects. Include `--project DIR` for an extra project. Disconnect desired integrations separately, stop Desktop and MCP, then use the OS uninstaller or remove the portable folder. Project memory and indexes remain.
 
+### Local MCP activity
+
+On the Desktop home screen, **MCP activity → Enable logging** starts a local history for this OS profile. Recording is off by default. Restart older MCP servers once after updating. **Disable logging** stops writes across sessions using the same storage and keeps existing events. **Clear history** clears all projects and clients, including hidden rows.
+
+The last 200 events contain the time, resolved project path, recognized client name from initialization, operation, duration and result code. Unrecognized client names are shown as unknown. The log excludes queries, arguments, code, responses, raw errors and environment values. Project paths can identify private projects. Keep the file private. CodeAtlas sends no activity data over the network.
+
+Storage is local to the user in `%LOCALAPPDATA%/CodeAtlas/activity` on Windows, `~/Library/Application Support/CodeAtlas/activity` on macOS or `~/.local/state/codeatlas/activity` on Linux. Test profiles can override the base with `CODEATLAS_CONFIG_DIR`. Choose a local folder outside repositories.
+
+Counts and median server time use retained tool calls in the selected period. Initialization, tool discovery and built-in diagnostics appear only in details. Activity shows observed calls, not connection status. A bounded background queue can skip events if storage stalls or a process stops abruptly. For a test, ask your agent to call `atlas_context` and show one file. It may choose another tool. Select a registered project and open **Diagnostics** to check the server.
+
 ### CLI diagnostics
 
 Run `codeatlas status --project .` for the selected directory, published revision and UTC date, memory policy and Git visibility. Selection is `explicit` or `cwd`. A missing index produces a command or candidate paths. The CLI never silently switches projects. `auto_update` is the saved preference or null. Live `watcher` state remains `unknown`.

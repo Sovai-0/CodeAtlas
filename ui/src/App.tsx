@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
+import { Activity } from "./Activity";
 import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
@@ -321,7 +322,12 @@ export default function App() {
           {cleanupNotice} <button onClick={()=>setCleanupNotice("")}>Dismiss</button></div>}
         {error && <div className="error" role="alert">{error}<button onClick={() => setError(null)} aria-label="Dismiss">×</button></div>}
         {!root ? (
-          recent.length === 0 ? (
+          <div className="scroll pad">
+            <Activity diagnose={async project => {
+              if (project && recent.some(r => r.root === project)) await open(project);
+              setShowConnectModal(true);
+            }} />
+          {recent.length === 0 ? (
             <div className="empty">
               <h2>Watch &amp; index your repositories</h2>
               <p>Add one or multiple repositories (Ctrl+Click in the folder picker). All enabled repositories auto-index in the background while CodeAtlas runs or sits in the system tray.</p>
@@ -331,7 +337,7 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <div className="scroll pad">
+            <div>
               <div className="dash-head">
                 <div>
                   <h2>Watched Repositories ({watchingCount} active / {recent.length} total)</h2>
@@ -389,7 +395,8 @@ export default function App() {
                 })}
               </div>
             </div>
-          )
+          )}
+          </div>
         ) : (
           <>
             <nav className="tabs">{TABS.map((t) => <button key={t} className={t === tab ? "on" : ""} onClick={() => setTab(t)}>{t}</button>)}</nav>

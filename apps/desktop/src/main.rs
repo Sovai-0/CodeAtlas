@@ -910,6 +910,11 @@ async fn setup_task<T: Serialize>(
 }
 
 #[tauri::command]
+async fn local_activity(action: String) -> AppResult<Value> {
+    setup_task(move || atlas_core::activity::manage(&action)).await
+}
+
+#[tauri::command]
 async fn agent_setup_status(client: Option<String>) -> AppResult<Value> {
     if let Some(id) = client {
         return setup_task(move || {
@@ -1249,6 +1254,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            local_activity,
             recent_projects,
             open_project,
             watch_projects,

@@ -20,6 +20,18 @@ const TOOLS_050: [&str; 7] = [
 ];
 
 pub fn check(root: &Path, client: &str, revision: &str) -> Result<Value> {
+    let start = Instant::now();
+    let result = check_server(root, client, revision);
+    let code = match &result {
+        Ok(reply) if reply["state"] == "responding" => None,
+        Ok(_) => Some("timeout"),
+        Err(_) => Some("verification_failed"),
+    };
+    crate::activity::record("diagnostic", Some("CodeAtlas"), Some(root), start, code);
+    result
+}
+
+fn check_server(root: &Path, client: &str, revision: &str) -> Result<Value> {
     // Never use a command, arguments, cwd or environment from a client file.
     let binary = resolve_cli_binary();
     ensure!(
@@ -45,7 +57,10 @@ pub fn check(root: &Path, client: &str, revision: &str) -> Result<Value> {
         "Different CLI installation"
     );
     let mut command = Command::new(&binary);
-    command.arg("serve").current_dir(root);
+    command
+        .arg("serve")
+        .current_dir(root)
+        .env("CODEATLAS_DIAGNOSTIC", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

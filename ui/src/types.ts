@@ -166,3 +166,11 @@ export type CleanupPreview = {
   counts: null | { decisions:number; solved:number; issues:number; conventions:number; archived:number };
 };
 export type CleanupResult = { removed:boolean; backup:string|null; warning:string|null };
+export interface ActivityEvent {
+  time: number;
+  operation: string;
+  client: string | null;
+  project: string | null;
+  duration_us: number;
+  error: string | null;
+}

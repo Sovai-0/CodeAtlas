@@ -303,6 +303,12 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let result = run().await;
+    atlas_core::activity::flush();
+    result
+}
+
+async fn run() -> Result<()> {
     let args = Args::parse();
     let summary = args.format.is_none() && io::stdout().is_terminal();
     let fmt = args
