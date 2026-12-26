@@ -1110,6 +1110,47 @@ fn prisma_upgrade_recovers_mutations_with_line_evidence_and_lexical_scope() {
 }
 
 #[test]
+fn event_budget_keeps_the_complete_arm_without_sibling_handlers() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let arm="        Event::PacketReady { id } => {\n            if valid(id) {\n                deliver(id);\n            }\n        },";
+    let source = format!(
+        "fn main() {{\n{}    match event {{\n{arm}\n        _ => discard(),\n    }}\n}}",
+        "    prepare();\n".repeat(85)
+    );
+    fs::write(root.join("main.rs"), &source)?;
+    refresh(root)?;
+    for budget in [1, 1200] {
+        let pack = build_context_pack(
+            root,
+            "PacketReady",
+            ContextLevel::L2,
+            budget,
+            None,
+            None,
+            &[],
+        )?;
+        let acf = format::render_context_acf(&pack);
+        assert_eq!(pack.used_tokens, atlas_core::count_tokens(&acf));
+        assert!(pack.items.iter().all(|item| item.code_slice.is_none()));
+        let span = if budget == 1 {
+            &pack.compact_target.as_ref().unwrap().span
+        } else {
+            &pack.read_spans[0]
+        };
+        assert_eq!(span.path, "main.rs");
+        let read = source
+            .lines()
+            .take(span.end_line as usize)
+            .skip(span.start_line as usize - 1)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(read, arm, "{acf}");
+    }
+    Ok(())
+}
+
+#[test]
 fn tiny_context_budget_returns_one_target_without_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

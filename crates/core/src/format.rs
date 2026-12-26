@@ -327,6 +327,7 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
                 ""
             };
             let next = match pack.missing_evidence.as_deref() {
+                Some("target") if !pack.read_spans.is_empty() => format!("[next] Weak match. Check [read] first.{stale_note}\n"),
                 Some("target") => format!("[next] Weak target evidence. Use atlas_search for the specific missing target.{stale_note}\n"),
                 Some("write") => format!("[next] Write unconfirmed. Read [read]; for a missing link use atlas_inspect (flow, small limit).{stale_note}\n"),
                 Some("relation") => format!("[next] Relation unconfirmed. Read [read]; use atlas_inspect for the specific missing link.{stale_note}\n"),

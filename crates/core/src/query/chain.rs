@@ -909,6 +909,9 @@ pub(crate) fn exact_target_is_explicit(candidates: &[RankedCandidate]) -> bool {
     })
 }
 
+mod navigation;
+use navigation::navigation_window;
+
 /// Computes AST-aligned `[read]` spans:
 /// - Medium functions (`25..=45` lines) snap cleanly to exact AST `start_line..=end_line` so agents
 ///   never need a second turn to read cut-off function tails (`loadActor`, etc.).
@@ -1023,6 +1026,17 @@ pub(crate) fn context_read_spans(
             (s, s.saturating_add(span_lines).min(len))
         };
 
+        if result.is_empty()
+            && goal == EvidenceGoal::Navigate
+            && chain.reads.is_empty()
+            && path == anchor.node.span.path
+            && line == anchor.evidence_line
+        {
+            if let Some((a, b)) = navigation_window(source, candidates, query, start, end) {
+                start = a;
+                end = b;
+            }
+        }
         if result
             .iter()
             .any(|span| span.path == path && (span.start_line..=span.end_line).contains(&line))
