@@ -272,6 +272,9 @@ pub fn complete_task(
     record_decision: Option<&str>,
 ) -> Result<Value> {
     let root = project_root(root)?;
+    if record_decision.is_some() {
+        memory::mode::require_enabled(&root)?;
+    }
     let mut tasks = read_tasks(&root)?;
     let clean_id = task_id.trim();
     let Some(pos) = tasks
@@ -304,6 +307,7 @@ pub fn complete_task(
     save_locks(&root, &locks)?;
 
     // Persist non-trivial completion summary or architectural decision into Project Memory
+    let mut warning = None;
     if !summary.trim().is_empty() {
         let mem_kind = if record_decision.is_some() {
             "decision"
@@ -311,7 +315,7 @@ pub fn complete_task(
             "solved_bug"
         };
         let details = record_decision.unwrap_or("").to_string();
-        let _ = memory::record(
+        warning = memory::record(
             &root,
             memory::RecordMemoryInput {
                 kind: mem_kind.into(),
@@ -322,12 +326,15 @@ pub fn complete_task(
                 tags: vec![finished.role.clone(), "handoff".into()],
                 agent: finished.assigned_to.clone(),
             },
-        );
+        )
+        .err()
+        .map(|e| e.to_string());
     }
 
     let diff = delta::compute_delta(&root, Some(finished.base_revision), None).ok();
     Ok(json!({
         "task_id": finished.id,
+        "memory_warning": warning,
         "status": "completed",
         "base_revision": finished.base_revision,
         "completed_revision": change.revision,

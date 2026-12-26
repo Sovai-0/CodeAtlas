@@ -32,7 +32,12 @@ window.__TAURI_INTERNALS__ = {
       latest:null, estimated_full_source_tokens:100, memory_entries:0,
       benchmark:window.sample, agent_benchmark:window.live
     };
-    if (cmd === "memory_status") return {status:"outside_git", decisions_ignored:null};
+    if (cmd === "memory_status") return {mode:"Personal",status:"outside_git", decisions_ignored:null};
+    if (cmd === "memory_mode") {
+      if (args.apply) throw "Memory or Git rules changed";
+      return {mode:"Personal",shared:[],counts:{"decisions.jsonl":50},
+        preview:args.target ? {token:"mode",rules:".gitignore:8",diff:"+!/.codeatlas/memory/decisions.jsonl"} : null};
+    }
     if (cmd === "preview_cleanup") {
       if (args.full && window.badMemory) throw "Unreadable memory";
       return {path:"sample/.codeatlas", token:"verified", files:["index.db"],
@@ -230,6 +235,19 @@ def check(page):
     expect(cleanup).not_to_be_visible()
     memory = page.locator(".memory-info")
     memory.locator("summary").click()
+    memory.get_by_text("Memory mode…", exact=True).click()
+    mode = page.get_by_role("dialog", name="Memory mode")
+    mode.get_by_label("Mode", exact=True).select_option("Shared")
+    preview_mode = mode.get_by_text("Preview mode", exact=True)
+    expect(preview_mode).to_be_disabled()
+    mode.get_by_text("decisions.jsonl · 50").click()
+    preview_mode.click()
+    expect(mode).to_contain_text(".gitignore:8")
+    mode.get_by_text("Apply Shared", exact=True).click()
+    expect(mode.get_by_role("alert")).to_contain_text("Git rules changed")
+    expect(preview_mode).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(mode).not_to_be_visible()
     memory.get_by_text("Export memory", exact=True).click()
     expect(memory).to_contain_text("private/copy.json")
     review = page.get_by_role("dialog", name="Review memory backup")

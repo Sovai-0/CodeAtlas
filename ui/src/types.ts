@@ -63,7 +63,16 @@ export interface SetupOverview {
   clients: AgentClientStatus[];
   global_guides: GlobalGuideStatus[];
 }
+export type Mode = "Personal" | "Shared" | "Disabled";
+export interface ModeView {
+  mode: Mode;
+  shared: string[];
+  counts: Record<string, number>;
+  preview?: { token: string; diff: string; rules: string };
+}
+
 export interface MemoryStatus {
+  mode: Mode | "Unknown";
   path: string;
   status: "outside_git" | "tracked" | "ignored" | "available" | "unavailable";
   tracked: number;

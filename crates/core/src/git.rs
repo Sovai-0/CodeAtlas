@@ -12,11 +12,11 @@ use std::{
 const MEMORY: &str = ".codeatlas/memory";
 const RULE: &str = "/.codeatlas/";
 
-fn repository(root: &Path) -> bool {
+pub(crate) fn repository(root: &Path) -> bool {
     root.ancestors().any(|dir| dir.join(".git").exists())
 }
 
-fn git(root: &Path, args: &[&str], probe: Option<&str>) -> Result<Vec<u8>> {
+pub(crate) fn git(root: &Path, args: &[&str], probe: Option<&str>) -> Result<Vec<u8>> {
     let mut cmd = Command::new("git");
     #[cfg(windows)]
     {
@@ -81,7 +81,7 @@ fn ignored(root: &Path, path: &str) -> Result<bool> {
         .is_some_and(|p| !p.starts_with(b"!")))
 }
 
-fn read_rules(path: &Path) -> Result<String> {
+pub(crate) fn read_rules(path: &Path) -> Result<String> {
     match path.symlink_metadata() {
         Ok(meta) => {
             ensure!(
@@ -193,6 +193,7 @@ pub(crate) fn initialize(root: &Path) -> Result<Option<String>> {
 
 #[derive(Serialize)]
 pub struct MemoryStatus {
+    mode: &'static str,
     path: PathBuf,
     pub status: &'static str,
     pub tracked: usize,
@@ -203,6 +204,7 @@ pub struct MemoryStatus {
 
 pub fn memory_status(root: &Path) -> MemoryStatus {
     let mut result = MemoryStatus {
+        mode: crate::memory::mode::name(root),
         path: index_dir(root).join("memory"),
         status: "outside_git",
         tracked: 0,
@@ -273,6 +275,10 @@ pub struct IgnorePreview {
 
 /// Only append the displayed rule to the selected project's .gitignore.
 pub fn root_ignore(root: &Path, apply: Option<&str>) -> Result<IgnorePreview> {
+    ensure!(
+        crate::memory::mode::name(root) != "Shared",
+        "Switch to Personal before hiding shared files."
+    );
     let path = root.join(".gitignore");
     let text = read_rules(&path)?;
     let token = blake3::hash(format!("{}\0{text}", path.display()).as_bytes()).to_string();

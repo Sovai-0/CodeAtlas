@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import type { MemoryPreview } from "./types";
 
-export function MemoryBackup({ onRestore }: { onRestore: () => void }) {
+export function MemoryBackup({ onRestore, disabled }: { onRestore: () => void; disabled: boolean }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -29,7 +29,7 @@ export function MemoryBackup({ onRestore }: { onRestore: () => void }) {
   return <>
     <p>Backups include archived entries and conventions. Keep the JSON private and outside the project.</p>
     <button disabled={busy} onClick={() => void choose(true)}>Export memory</button>
-    <button disabled={busy} onClick={() => void choose(false)}>Import memory</button>
+    <button disabled={busy || disabled} onClick={() => void choose(false)}>Import memory</button>
     {busy && <p role="status">Preparing backup…</p>}
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="setup-error">{error}</p>}

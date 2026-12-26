@@ -11,6 +11,7 @@ use std::{
 };
 
 pub mod backup;
+pub mod mode;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnchorSnapshot {
@@ -90,6 +91,7 @@ pub fn normalize_kind(kind: &str) -> Result<&'static str> {
 }
 
 pub fn read_conventions(root: &Path) -> Result<Conventions> {
+    mode::require_enabled(root)?;
     validate_index_dir(root)?;
     let path = memory_dir(root).join("conventions.json");
     if !path.is_file() {
@@ -106,6 +108,7 @@ pub fn add_convention(root: &Path, rule: &str) -> Result<Conventions> {
     validate_index_dir(&root)?;
     crate::git::initialize(&root)?;
     let _guard = backup::lock(&root)?;
+    mode::require_enabled(&root)?;
     let before = backup::Snapshot::local(&root)?;
     let mut next = before.clone();
     let conv = &mut next.conventions;
@@ -118,6 +121,7 @@ pub fn add_convention(root: &Path, rule: &str) -> Result<Conventions> {
 }
 
 pub fn read_all_entries(root: &Path) -> Result<Vec<MemoryEntry>> {
+    mode::require_enabled(root)?;
     validate_index_dir(root)?;
     let dir = memory_dir(root);
     let mut map: BTreeMap<String, MemoryEntry> = BTreeMap::new();
@@ -246,6 +250,7 @@ pub fn record(root: &Path, input: RecordMemoryInput) -> Result<Value> {
     }
 
     let _guard = backup::lock(&root)?;
+    mode::require_enabled(&root)?;
     let before = backup::Snapshot::local(&root)?;
     let db = crate::has_index(&root)
         .then(|| database(&root))
@@ -307,6 +312,7 @@ pub fn update_status(root: &Path, id: &str, status: &str) -> Result<MemoryEntry>
     let root = project_root(root)?;
     validate_index_dir(&root)?;
     let _guard = backup::lock(&root)?;
+    mode::require_enabled(&root)?;
     let before = backup::Snapshot::local(&root)?;
     let mut next = before.clone();
     let Some(updated) = next.entries.iter_mut().find(|e| e.id == id) else {
@@ -328,6 +334,9 @@ fn touch(entry: &mut MemoryEntry) {
 
 pub fn sync_memory_index(db: &mut Connection, root: &Path) -> Result<()> {
     let _guard = backup::lock(root)?;
+    if mode::load(root)?.disabled {
+        return Ok(());
+    }
     sync_locked(db, root, false)
 }
 

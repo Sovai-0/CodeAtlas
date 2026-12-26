@@ -409,6 +409,7 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Result<Vec<Hit>> {
 }
 
 pub fn search_filtered(root: &Path, query: &str, mode: &str, limit: usize) -> Result<Vec<Hit>> {
+    let policy = memory::mode::load(root)?;
     let db = database(root)?;
     let tx = db.unchecked_transaction()?;
     let hits = search_hybrid(&tx, Some(root), query, mode, limit.clamp(1, 60), &[], false)?;
@@ -424,6 +425,7 @@ pub fn search_filtered(root: &Path, query: &str, mode: &str, limit: usize) -> Re
         h.score = cand.score;
         out.push(h);
     }
+    policy.check(root)?;
     Ok(out)
 }
 
@@ -547,6 +549,8 @@ pub(crate) fn build_context(
     let detail_key =
         serde_json::to_string(&("context-v10", level.as_str(), max_tokens, scope_paths))?;
     let mut query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
+    let mode = memory::mode::load(root)?;
+    query_key.push_str(&mode.epoch);
     // Invalidate same-query shortcuts after restore without forgetting delivered code.
     let restore_marker = db
         .query_row(
@@ -587,6 +591,7 @@ pub(crate) fn build_context(
                 };
                 enforce_pack_budget(&mut repeat_pack, query);
                 if !repeat_pack.budget_exhausted && repeat_pack.used_tokens < last.used_tokens {
+                    mode.check(root)?;
                     return Ok(repeat_pack);
                 }
             }
@@ -620,12 +625,14 @@ pub(crate) fn build_context(
                 enforce_pack_budget(&mut cached_pack, query);
                 session.remember(
                     root,
+                    &mode.epoch,
                     &cached_pack,
                     query_key,
                     &detail_key,
                     since_rev,
                     BTreeSet::new(),
                 );
+                mode.check(root)?;
                 return Ok(cached_pack);
             }
         }
@@ -641,7 +648,8 @@ pub(crate) fn build_context(
                 .into_iter()
                 .take(6)
                 .filter(|rule| {
-                    seen_notes.is_none_or(|seen| !seen.contains(&note_fingerprint(rule)))
+                    seen_notes
+                        .is_none_or(|seen| !seen.contains(&(note_fingerprint(rule) + &mode.epoch)))
                 })
                 .collect()
         })
@@ -651,11 +659,12 @@ pub(crate) fn build_context(
             memory::search_memory(root, Some(&db), query, anchors, 3).unwrap_or_default();
         if let Some(seen) = seen_notes {
             hits.retain(|hit| {
-                if seen.contains(&memory_fingerprint(hit)) {
+                if seen.contains(&(memory_fingerprint(hit) + &mode.epoch)) {
                     return false;
                 }
                 // Explicit sessions from earlier builds stored only ID, date and anchors.
                 restore_marker.is_some()
+                    || !mode.epoch.is_empty()
                     || !seen.contains(&note_fingerprint(&format!(
                         "{:?}",
                         (&hit.entry.id, hit.entry.updated_at, &hit.stale_anchors)
@@ -740,7 +749,16 @@ pub(crate) fn build_context(
             ..ContextPack::default()
         };
         enforce_pack_budget(&mut pack, query);
-        session.remember(root, &pack, query_key, &detail_key, since_rev, entry_files);
+        session.remember(
+            root,
+            &mode.epoch,
+            &pack,
+            query_key,
+            &detail_key,
+            since_rev,
+            entry_files,
+        );
+        mode.check(root)?;
         return Ok(pack);
     }
 
@@ -1247,6 +1265,7 @@ pub(crate) fn build_context(
 
     session.remember(
         root,
+        &mode.epoch,
         &pack,
         query_key,
         &detail_key,
@@ -1273,6 +1292,7 @@ pub(crate) fn build_context(
         }
     }
 
+    mode.check(root)?;
     Ok(pack)
 }
 

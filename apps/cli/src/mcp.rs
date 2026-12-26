@@ -1007,10 +1007,11 @@ impl Atlas {
                     text_ok(serde_json::to_string(&res).map_err(err_data)?)
                 } else {
                     text_ok(format!(
-                        "@atlas handoff completed id={} rev={}->{}\n",
+                        "@atlas handoff completed id={} rev={}->{}\n{}",
                         res["task_id"].as_str().unwrap_or(id),
                         res["base_revision"].as_u64().unwrap_or(0),
                         res["completed_revision"].as_u64().unwrap_or(0),
+                        res["memory_warning"].as_str().unwrap_or(""),
                     ))
                 }
             }

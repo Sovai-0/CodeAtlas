@@ -116,7 +116,7 @@ export function MemoryTab({project,revision,restored,onSource}:{
     const id = ++request.current;
     setError("");
     api.projectMemory(project).then(v => { if (request.current === id) setView(v); })
-      .catch(e => { if (request.current === id) setError(errMsg(e)); });
+      .catch(e => { if (request.current === id) { setView(undefined); setError(errMsg(e)); } });
     return () => { request.current++; };
   }, [project,revision,restored,refresh]);
   const rows = view?.rows ?? [];

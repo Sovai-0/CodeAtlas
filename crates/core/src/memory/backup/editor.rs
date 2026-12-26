@@ -42,9 +42,13 @@ fn ordered_rules(c: &Conventions) -> Vec<(bool, String)> {
 }
 
 fn token(root: &Path, state: &Snapshot) -> Result<String> {
-    Ok(blake3::hash(&serde_json::to_vec(&(root, state))?)
-        .to_hex()
-        .to_string())
+    Ok(blake3::hash(&serde_json::to_vec(&(
+        root,
+        state,
+        crate::memory::mode::load(root)?.epoch,
+    ))?)
+    .to_hex()
+    .to_string())
 }
 
 fn view(root: &Path, state: &Snapshot, db: Option<&Connection>, conflict: bool) -> Result<Value> {
@@ -232,6 +236,7 @@ pub fn open(root: &Path, edit: Option<(String, Change)>) -> Result<Value> {
         bail!("Index the project before opening memory");
     }
     let _guard = lock(&root)?;
+    crate::memory::mode::require_enabled(&root)?;
     let before = Snapshot::local(&root)?;
     let db = crate::has_index(&root)
         .then(|| database(&root))

@@ -1017,6 +1017,21 @@ async fn restore_memory(
 }
 
 #[tauri::command]
+async fn memory_mode(
+    workspace: State<'_, Workspace>,
+    project: PathBuf,
+    target: Option<String>,
+    files: Vec<String>,
+    apply: Option<String>,
+) -> AppResult<Value> {
+    with_project(workspace, move |root| {
+        anyhow::ensure!(project == root, "Project changed. Preview again.");
+        atlas_core::memory::mode::configure(root, target.as_deref(), &files, apply.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
 async fn memory_status(workspace: State<'_, Workspace>) -> AppResult<Value> {
     with_project(workspace, |root| Ok(atlas_core::git::memory_status(root))).await
 }
@@ -1263,6 +1278,7 @@ fn main() {
             preview_memory,
             restore_memory,
             project_ignore,
+            memory_mode,
             open_memory_folder,
             project_graph,
             project_search,

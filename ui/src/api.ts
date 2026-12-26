@@ -28,6 +28,8 @@ export const api = {
   setAutoUpdate: (enabled: boolean, root?: string) => invoke<void>("set_auto_update", { enabled, root }),
   overview: () => invoke<T.Overview>("project_overview"),
   memoryStatus: () => invoke<T.MemoryStatus>("memory_status"),
+  memoryMode: (project: string, target?: T.Mode, files: string[] = [], apply?: string) =>
+    invoke<T.ModeView>("memory_mode", { project, target, files, apply }),
   projectMemory: (project: string, edit?: [string, T.MemoryChange]) =>
     invoke<T.MemoryView>("project_memory", { project, edit: edit ?? null }),
   backupFolder: () => open({ directory: true, multiple: false, title: "Choose a private backup folder outside the project" }),

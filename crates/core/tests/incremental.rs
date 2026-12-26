@@ -21,6 +21,113 @@ fn refresh(root: &Path) -> anyhow::Result<atlas_core::Change> {
 }
 
 #[test]
+fn memory_modes_invalidate_repeat_without_changing_code() -> anyhow::Result<()> {
+    use memory::mode::configure;
+    let temp = tempfile::tempdir()?;
+    let root = atlas_core::project_root(temp.path())?;
+    fs::write(root.join("demo.py"), "def orbit(): return 1")?;
+    refresh(&root)?;
+    memory::add_convention(&root, "Keep orbit")?;
+    let ask =
+        |session| build_context_pack(&root, "orbit", ContextLevel::L2, 1500, session, None, &[]);
+    let switch = |mode| {
+        let preview = configure(&root, Some(mode), &[], None)?;
+        configure(&root, Some(mode), &[], preview["preview"]["token"].as_str())
+    };
+    let session = Some("mode-test");
+    assert_eq!(ask(None)?.conventions, ["Keep orbit"]);
+    assert_eq!(ask(session)?.conventions, ["Keep orbit"]);
+    assert!(ask(session)?.repeat_unchanged);
+    switch("Disabled")?;
+    assert!(memory::add_convention(&root, "no").is_err());
+    assert!(memory::backup::editor::open(&root, None).is_err());
+    for id in [session, None, None] {
+        let pack = ask(id)?;
+        assert!(!pack.repeat_unchanged && pack.conventions.is_empty() && pack.memories.is_empty());
+        assert!(!format::render_context_acf(&pack).contains("Keep orbit"));
+    }
+    switch("Personal")?;
+    assert_eq!(ask(session)?.conventions, ["Keep orbit"]);
+    assert!(ask(session)?.repeat_unchanged);
+    assert_eq!(ask(None)?.conventions, ["Keep orbit"]);
+    Ok(())
+}
+
+#[test]
+fn memory_modes_share_only_previewed_files() -> anyhow::Result<()> {
+    use memory::mode::configure;
+    let temp = tempfile::tempdir()?;
+    let root = atlas_core::project_root(temp.path())?;
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    memory::add_convention(&root, "Private")?;
+    let dir = atlas_core::index_dir(&root);
+    let legacy = "# custom\r\n/.codeatlas/\r\n";
+    fs::write(root.join(".gitignore"), legacy)?;
+    fs::write(dir.join(".gitignore"), "/*\n")?;
+    fs::write(dir.join("memory/.gitignore"), "*.jsonl\n")?;
+    fs::write(dir.join("memory/unknown.json"), "private")?;
+    fs::write(dir.join("config.json"), "{}")?;
+    let chosen = ["conventions.json".into()];
+    let plan = || configure(&root, Some("Shared"), &chosen, None);
+    let stale = plan()?;
+    memory::add_convention(&root, "Another")?;
+    assert!(configure(
+        &root,
+        Some("Shared"),
+        &chosen,
+        stale["preview"]["token"].as_str()
+    )
+    .is_err());
+    let preview = plan()?;
+    assert_eq!(preview["counts"]["conventions.json"], 2);
+    assert!(preview["preview"]["rules"]
+        .as_str()
+        .unwrap()
+        .contains(".gitignore:2"));
+    configure(
+        &root,
+        Some("Shared"),
+        &chosen,
+        preview["preview"]["token"].as_str(),
+    )?;
+    let visible = || {
+        git(&[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".codeatlas",
+        ])
+    };
+    assert_eq!(visible().trim(), ".codeatlas/memory/conventions.json");
+    assert!(fs::read_to_string(root.join(".gitignore"))?.starts_with(legacy));
+    let back = configure(&root, Some("Personal"), &[], None)?;
+    configure(
+        &root,
+        Some("Personal"),
+        &[],
+        back["preview"]["token"].as_str(),
+    )?;
+    assert!(visible().is_empty());
+    assert_eq!(fs::read_to_string(dir.join(".gitignore"))?, "/*\n");
+    assert_eq!(memory::read_conventions(&root)?.rules.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn cleanup_preserves_memory_and_refuses_busy_or_unexpected_targets() -> anyhow::Result<()> {
     use atlas_core::cleanup;
     let temp = tempfile::tempdir()?;

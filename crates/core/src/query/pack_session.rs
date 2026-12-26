@@ -401,6 +401,7 @@ impl ContextSessionMode<'_> {
     pub(crate) fn remember(
         &mut self,
         root: &Path,
+        epoch: &str,
         pack: &ContextPack,
         query_key: String,
         detail_key: &str,
@@ -428,6 +429,7 @@ impl ContextSessionMode<'_> {
             .take(6)
             .map(|rule| note_fingerprint(rule))
             .chain(pack.memories.iter().map(memory_fingerprint))
+            .map(|note| note + epoch)
             .collect();
         let last_context = (!pack.stale && since_rev.is_none() && pack.compact_target.is_none())
             .then(|| {

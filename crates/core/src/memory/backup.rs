@@ -10,7 +10,7 @@ const RULES: &str = "conventions";
 const PENDING: &str = "runtime/memory-restore.pending";
 pub mod editor;
 
-fn regular_dir(path: &Path) -> Result<()> {
+pub(super) fn regular_dir(path: &Path) -> Result<()> {
     match path.symlink_metadata() {
         Ok(m) => ensure!(
             m.is_dir() && !m.is_symlink() && !crate::is_reparse_point(&m),
@@ -349,6 +349,7 @@ fn inspect(root: &Path, file: &Path) -> Result<(Preview, Snapshot, Snapshot)> {
     p.token = blake3::hash(&serde_json::to_vec(&(
         root,
         p.pending,
+        super::mode::load(root)?.epoch,
         local.digest()?,
         &data,
     ))?)
@@ -359,6 +360,7 @@ fn inspect(root: &Path, file: &Path) -> Result<(Preview, Snapshot, Snapshot)> {
 
 /// No lock creation, database connection, or writes during preview.
 pub fn preview(root: &Path, file: &Path) -> Result<Value> {
+    super::mode::require_enabled(&project_root(root)?)?;
     Ok(serde_json::to_value(
         inspect(&project_root(root)?, file)?.0,
     )?)
@@ -527,6 +529,7 @@ pub fn restore(root: &Path, file: &Path, folder: &Path, choices: Choices) -> Res
     validate_index_dir(&root)?;
     let warning = crate::git::initialize(&root)?;
     let _guard = lock(&root)?;
+    super::mode::require_enabled(&root)?;
     let (preview, local, incoming) = inspect(&root, file)?;
     ensure!(
         preview.invalid.is_empty(),

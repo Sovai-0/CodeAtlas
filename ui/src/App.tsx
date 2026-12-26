@@ -3,6 +3,7 @@ import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
+import { MemoryModes } from "./MemoryModes";
 import { CleanupDialog } from "./CleanupDialog";
 import type * as T from "./types";
 
@@ -298,7 +299,7 @@ export default function App() {
               Auto-update on changes
             </label>
             {overview && <Stats o={overview} />}
-            <ProjectMemory key={root} onError={fail} onRestore={() => setMemoryRevision(n => n + 1)} />
+            <ProjectMemory key={root} project={root} onError={fail} onRestore={() => setMemoryRevision(n => n + 1)} />
             <button className="wide" disabled={removing} onClick={() => {
               setRemovingRoot(null); setCleanupNotice(""); setCleaning(true);
             }}>Manage project data…</button>
@@ -395,11 +396,11 @@ export default function App() {
             <div className="content">
               <div className="panel">
                 {tab === "graph" && <GraphTab ready={phase === "ready" || overview !== null} overview={overview} dark={theme === "dark"} focus={focus} onSelect={select} onEdge={selectEdge} onError={fail} />}
-                {tab === "search" && <SearchTab onPick={select} onError={fail} />}
-                {tab === "context" && <ContextTab onError={fail} onPick={select} />}
+                {tab === "search" && <SearchTab key={memoryRevision} onPick={select} onError={fail} />}
+                {tab === "context" && <ContextTab key={memoryRevision} onError={fail} onPick={select} />}
                 {tab === "changes" && <ChangesTab key={overview?.revision} onError={fail} />}
                 {tab === "metrics" && <MetricsTab key={overview?.revision} onError={fail} />}
-                {tab === "memory" && root && <MemoryTab key={root} project={root} revision={overview?.revision} restored={memoryRevision}
+                {tab === "memory" && root && <MemoryTab key={root+memoryRevision} project={root} revision={overview?.revision} restored={memoryRevision}
                   onSource={async ({path,start_line,end_line}) => {
                     const request = ++selection.current;
                     setSel(null); setRelationship(null); setSource(null);
@@ -479,7 +480,7 @@ function Stats({ o }: { o: T.Overview }) {
   );
 }
 
-function ProjectMemory({ onError, onRestore }: { onError: (e: unknown) => void; onRestore: () => void }) {
+function ProjectMemory({ project, onError, onRestore }: { project: string; onError: (e: unknown) => void; onRestore: () => void }) {
   const [status, setStatus] = useState<T.MemoryStatus>();
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof api.projectIgnore>>>();
   const [refresh, setRefresh] = useState(0);
@@ -507,7 +508,10 @@ function ProjectMemory({ onError, onRestore }: { onError: (e: unknown) => void; 
   };
   return (
     <details className="memory-info">
-      <summary>Project memory · {status ? labels[status.status] : "Checking Git…"}</summary>
+      <summary>Project memory · {status ? [status.mode, labels[status.status]].filter(Boolean).join(" · ") : "Checking Git…"}</summary>
+      <MemoryModes project={project} onChange={() => {
+        setPreview(undefined); setRefresh(v => v + 1); onRestore();
+      }} />
       {status && <>
         <code>{status.path}</code>
         <p>New projects use local memory by default. Rebuilding the index cannot restore it.</p>
@@ -520,7 +524,8 @@ function ProjectMemory({ onError, onRestore }: { onError: (e: unknown) => void; 
         <button onClick={() => api.openMemoryFolder().catch(onError)}>Open memory folder</button>
         <button onClick={() => setRefresh(v => v + 1)}>Check Git again</button>
       </>}
-      <MemoryBackup onRestore={() => { setRefresh(v => v + 1); onRestore(); }} />
+      <MemoryBackup disabled={status?.mode==="Disabled"} onRestore={() => { setRefresh(v => v + 1); onRestore(); }} />
+      {status?.mode !== "Shared" && <>
       <p>Some build tools only read the project .gitignore. Adding a rule changes this file for everyone who receives it.</p>
       {!preview ? <button disabled={busy} onClick={() => void changeIgnore()}>Preview .gitignore</button> :
         <div className="guide-confirm">
@@ -529,6 +534,7 @@ function ProjectMemory({ onError, onRestore }: { onError: (e: unknown) => void; 
           {preview.diff && <button disabled={busy} onClick={() => void changeIgnore(preview.token)}>Apply rule</button>}
           <button disabled={busy} onClick={() => setPreview(undefined)}>Cancel</button>
         </div>}
+      </>}
     </details>
   );
 }

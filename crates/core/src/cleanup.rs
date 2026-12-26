@@ -162,6 +162,7 @@ const DATA: &[&str] = &[
     "runtime/sessions.jsonl",
     "runtime/locks.json",
     "runtime/tasks.jsonl",
+    "runtime/memory-mode.json",
     "memory/decisions.jsonl",
     "memory/solved_bugs.jsonl",
     "memory/known_issues.jsonl",

@@ -24,7 +24,7 @@ When `codeatlas` MCP tools are available and the active workspace (or a child re
 3. After `git merge`, `rebase`, or branch switches that bring in new modules, call `atlas_context` again for the merged area (run `atlas_refresh` first if the header shows `stale=1`).\n\
 4. Record key bug fixes or architectural choices via `atlas_memory({ action: \"record\", kind: \"solved_bug\"|\"decision\", title, summary, anchors })` (or `atlas_handoff`).";
 
-const DOT_CODEATLAS_GITIGNORE: &str = "\
+pub(crate) const DOT_CODEATLAS_GITIGNORE: &str = "\
 # Generated runtime files. Check memory visibility with codeatlas memory status.
 index.db
 index.db-wal
@@ -76,7 +76,7 @@ fn atomic(
     Ok(())
 }
 
-fn text_file(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn text_file(path: &Path, content: &str) -> Result<()> {
     atomic(path, |writer| {
         writer.write_all(content.as_bytes())?;
         Ok(())

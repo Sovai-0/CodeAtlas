@@ -87,6 +87,19 @@ fn nested_rule_is_literal_and_scoped_to_project() {
     let other = tmp.path().join("apps/a folder");
     fs::create_dir_all(&other).unwrap();
     assert_eq!(git::memory_status(&other).status, "available");
+    use atlas_core::memory::{add_convention, mode::configure};
+    add_convention(&nested, "Nested convention").unwrap();
+    let selected = ["conventions.json".into()];
+    let preview = configure(&nested, Some("Shared"), &selected, None).unwrap();
+    configure(
+        &nested,
+        Some("Shared"),
+        &selected,
+        preview["preview"]["token"].as_str(),
+    )
+    .unwrap();
+    assert_eq!(git::memory_status(&nested).available, 1);
+    assert_eq!(git::memory_status(&other).status, "available");
 }
 
 #[test]
