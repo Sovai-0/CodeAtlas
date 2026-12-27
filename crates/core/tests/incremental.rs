@@ -1661,3 +1661,131 @@ fn v043_mixed_go_tsx_ranking_memory_quota_and_oop_class_only_queries() {
         oop_pack.read_spans
     );
 }
+
+#[test]
+fn v061_excerpt_subword_filestem_constants_and_guide_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::create_dir_all(root.join("cmd/labweb")).unwrap();
+    fs::create_dir_all(root.join("src/CrimsonEye")).unwrap();
+
+    fs::write(
+        root.join("cmd/labweb/terminal.go"),
+        "package main\n\ntype session struct {\n\tdone bool\n\tclosing bool\n\tpinned bool\n\tready bool\n}\n\nfunc (s *session) serve() bool { return s.ready }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("cmd/labweb/idle.go"),
+        "package main\n\nimport \"time\"\n\nconst idleLimit = 30 * time.Minute\n\nfunc (s *session) schedule() {\n\tif s.done || s.closing || s.pinned || !s.ready {\n\t\treturn\n\t}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/CrimsonEye/WallpaperProcess.cs"),
+        "namespace CrimsonEye;\ninternal sealed class WallpaperProcess {\n    public bool Ready => true;\n    public bool TimedOut => age > 12 && !Ready;\n    public static void SetAutoStart(bool enabled) {\n        // Software\\Microsoft\\Windows\\CurrentVersion\\Run --startup-wallpaper\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/CrimsonEye/DesktopOcclusion.cs"),
+        "namespace CrimsonEye;\ninternal static class DesktopOcclusion {\n    public static bool IsCovered(int area, int behind) => area > behind;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/CrimsonEye/EyeWindow.cs"),
+        "namespace CrimsonEye;\ninternal sealed class EyeWindow {\n    private readonly FrameTicker ticker = new();\n    private void UpdatePreviewOcclusion() {\n        if (DesktopOcclusion.IsCovered(1, 0)) ticker.Stop();\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/CrimsonEye/FrameTicker.cs"),
+        "namespace CrimsonEye;\ninternal sealed class FrameTicker {\n    public FrameTicker() {}\n    public void Stop() {}\n}\n",
+    )
+    .unwrap();
+
+    refresh(root).unwrap();
+    assert!(root.join(".codeatlas/.gitignore").is_file());
+
+    // 1. Go const + filename stem `idle.go` + L2 `[excerpt]`
+    let idle_pack = build_context_pack(
+        root,
+        "terminal session idle timeout",
+        ContextLevel::L2,
+        1350,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let idle_acf = format::render_context_acf(&idle_pack);
+    assert!(
+        idle_acf.contains("cmd/labweb/idle.go") && idle_acf.contains("[excerpt]"),
+        "Expected `cmd/labweb/idle.go` and `[excerpt]` in L2 ACF:\n{idle_acf}"
+    );
+    assert!(
+        idle_pack.items.iter().all(|i| i.code_slice.is_none()),
+        "L2 items must keep `code_slice = None` so L3 upgrade remains distinct"
+    );
+
+    // Tight budget drops `[excerpt]` cleanly without failing budget limit
+    let tight = build_context_pack(
+        root,
+        "terminal session idle timeout",
+        ContextLevel::L2,
+        320,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    assert!(tight.primary_excerpt.is_none() && tight.used_tokens <= 320);
+
+    // 2. Compound subword `autostart` -> `SetAutoStart` & C# expression-bodied `TimedOut =>`
+    let wall_pack = build_context_pack(
+        root,
+        "wallpaper autostart ready timeout",
+        ContextLevel::L2,
+        1400,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let wall_acf = format::render_context_acf(&wall_pack);
+    assert!(
+        wall_acf.contains("WallpaperProcess.cs")
+            && (wall_acf.contains("SetAutoStart") || wall_acf.contains("TimedOut")),
+        "Expected SetAutoStart / TimedOut in WallpaperProcess.cs:\n{wall_acf}"
+    );
+
+    // 3. Multi-term feature query must not let single utility class `FrameTicker` drop `Occlusion`
+    let occ_pack = build_context_pack(
+        root,
+        "preview occlusion timer FrameTicker",
+        ContextLevel::L2,
+        1500,
+        None,
+        None,
+        &[],
+    )
+    .unwrap();
+    let occ_acf = format::render_context_acf(&occ_pack);
+    assert!(
+        occ_acf.contains("DesktopOcclusion.cs") || occ_acf.contains("UpdatePreviewOcclusion"),
+        "Expected occlusion implementation in focus/chain rather than FrameTicker hijack:\n{occ_acf}"
+    );
+
+    // 4. Upgrading an existing v0.5.0/v0.6.0 AGENTS.md guide block in-place succeeds
+    let old_guide = format!(
+        "# Team Rules\n\n<!-- codeatlas:begin -->\n## CodeAtlas\n\n{}\n<!-- codeatlas:end -->\n",
+        "1. Call `atlas_context` first with a short focused query (3-6 terms or known symbol names; avoid dumping 10+ mixed keywords). The default level is `L2`. Pass `project` when the MCP server serves multiple repositories or has no workspace.\n\
+2. Check `[chain]` and `[proof]` first, then Read the relevant L2 `[read]` windows you still need to inspect or edit. Stop navigating when those lines answer the task. Use one `atlas_inspect` (`flow`, `impact`, or `path` with `to`) for a missing link on known targets, or one `atlas_search` for a missing target.\n\
+3. After `git merge`, `rebase`, or branch switches that bring in new modules, call `atlas_context` again for the merged area (run `atlas_refresh` first if the header shows `stale=1`).\n\
+4. Record key bug fixes or architectural choices via `atlas_memory({ action: \"record\", kind: \"solved_bug\"|\"decision\", title, summary, anchors })` (or `atlas_handoff`)."
+    );
+    fs::write(root.join("AGENTS.md"), old_guide).unwrap();
+    assert!(install_agent_guide(root, "agents").unwrap().updated);
+    let upgraded = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    assert!(
+        upgraded.contains("[excerpt]") && upgraded.contains("skip it on routine lookups"),
+        "Expected upgraded guide text:\n{upgraded}"
+    );
+}

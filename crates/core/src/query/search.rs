@@ -303,6 +303,72 @@ fn is_code_identifier_token(tok: &str) -> bool {
             || (tok.chars().skip(1).any(char::is_uppercase) && tok.chars().any(char::is_lowercase)))
 }
 
+fn symbol_matches_query_word(name: &str, word: &str) -> bool {
+    let parts: Vec<String> = searchable(name)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if parts.iter().any(|p| p.starts_with(word)) {
+        return true;
+    }
+    if word.len() >= 4 {
+        for start in 0..parts.len() {
+            let mut joined = String::new();
+            for part in &parts[start..] {
+                joined.push_str(part);
+                if joined.len() >= word.len() {
+                    if joined.starts_with(word) {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_generic_file_stem(word: &str) -> bool {
+    matches!(
+        word,
+        "index"
+            | "mod"
+            | "lib"
+            | "main"
+            | "app"
+            | "types"
+            | "type"
+            | "utils"
+            | "util"
+            | "common"
+            | "helpers"
+            | "helper"
+            | "route"
+            | "page"
+            | "layout"
+            | "test"
+            | "tests"
+            | "spec"
+            | "program"
+            | "client"
+            | "server"
+            | "config"
+            | "model"
+            | "models"
+            | "schema"
+            | "schemas"
+            | "errors"
+            | "error"
+    )
+}
+
+fn file_stem_equals(path: &str, word: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    let stem = leaf.split('.').next().unwrap_or(leaf);
+    stem.eq_ignore_ascii_case(word)
+}
+
 fn is_low_signal_meta_word(word: &str) -> bool {
     word.chars().all(|c| c.is_ascii_digit())
         || matches!(
@@ -623,6 +689,7 @@ pub(crate) fn search_hybrid(
         }
         let code_ident_count = raw_identifiers.len();
         raw_identifiers.extend(fallback_capitalized);
+        let mut matched_ident_nodes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
         if !raw_identifiers.is_empty() {
             let mut ident_stmt = db.prepare_cached(
@@ -642,6 +709,16 @@ pub(crate) fn search_hybrid(
             )?;
             for (ident_idx, ident) in raw_identifiers.iter().take(8).enumerate() {
                 let is_true_code_ident = ident_idx < code_ident_count;
+                let ident_subs: BTreeSet<String> = searchable(ident)
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_lowercase)
+                    .collect();
+                let other_words: Vec<String> = lexical_words
+                    .iter()
+                    .filter(|w| !ident_subs.contains(w.as_str()))
+                    .cloned()
+                    .collect();
                 let rows = ident_stmt.query_map(params![ident], row_json::<Node>)?;
                 let mut matched_symbol = false;
                 for (rank, row) in rows.enumerate() {
@@ -650,13 +727,27 @@ pub(crate) fn search_hybrid(
                         continue;
                     }
                     matched_symbol = true;
+                    matched_ident_nodes
+                        .entry(node.id.clone())
+                        .or_default()
+                        .extend(ident_subs.iter().cloned());
                     let t_mult = if !test_requested && is_test_node(&node) {
                         0.30
                     } else {
                         1.0
                     };
+                    let base_w = if other_words.len() >= 2
+                        && lexical_overlap(
+                            &format!("{} {}", node.name, node.span.path),
+                            &other_words,
+                        ) == 0
+                    {
+                        1.35
+                    } else {
+                        2.85
+                    };
                     *rrf_scores.entry(node.id.clone()).or_default() +=
-                        (2.85 * t_mult) / (rrf_k + rank as f64 + 1.0);
+                        (base_w * t_mult) / (rrf_k + rank as f64 + 1.0);
                     sources.entry(node.id.clone()).or_default().insert("symbol");
                     line_hints
                         .entry(node.id.clone())
@@ -706,6 +797,12 @@ pub(crate) fn search_hybrid(
                             let Some(node) = node_opt else {
                                 continue;
                             };
+                            if matched_ident_nodes
+                                .get(&node.id)
+                                .is_some_and(|subs| subs.is_superset(&ident_subs))
+                            {
+                                continue;
+                            }
                             let t_mult = if !test_requested
                                 && (is_test_node(&node) || frameworks_like_test(&node.span.path))
                             {
@@ -724,24 +821,43 @@ pub(crate) fn search_hybrid(
             }
         }
 
-        // Per-word indexed symbol lookup
+        // Per-word indexed symbol lookup (+ camelCase/subword boundary & filename-stem symbol lookup)
         let mut word_stmt = db.prepare_cached(
             r"SELECT data FROM nodes
               WHERE (name = ?1 COLLATE NOCASE OR name LIKE ?2 ESCAPE '\')
                 AND kind NOT IN ('file','module')
               ORDER BY (name = ?1 COLLATE NOCASE) DESC, (kind = 'test') ASC, length(name), path LIMIT 10",
         )?;
+        let mut subword_stmt = db.prepare_cached(
+            r"SELECT data FROM nodes
+              WHERE name LIKE ?1 ESCAPE '\'
+                AND kind NOT IN ('file','module')
+              ORDER BY (kind = 'test') ASC, length(name), path LIMIT 16",
+        )?;
+        let mut file_stem_stmt = db.prepare_cached(
+            r"SELECT data FROM nodes
+              WHERE (path LIKE ?1 ESCAPE '\' OR path LIKE ?2 ESCAPE '\')
+                AND kind NOT IN ('file','module')
+              ORDER BY start_line LIMIT 10",
+        )?;
         for word in lexical_words.iter().take(14) {
             if word.chars().count() < 3 {
                 continue;
             }
-            let wp = format!("{}%", escape_like(word));
+            let escaped = escape_like(word);
+            let wp = format!("{escaped}%");
+            let mut seen_word_ids = BTreeSet::new();
             let rows = word_stmt.query_map(params![word, wp], row_json::<Node>)?;
             for (rank, row) in rows.enumerate() {
                 let node = row?;
-                if !path_in_scope(&node.span.path, scope_paths) {
+                if !path_in_scope(&node.span.path, scope_paths)
+                    || matched_ident_nodes
+                        .get(&node.id)
+                        .is_some_and(|subs| subs.contains(word.as_str()))
+                {
                     continue;
                 }
+                seen_word_ids.insert(node.id.clone());
                 let t_mult = if !test_requested
                     && (node.kind == "test" || frameworks_like_test(&node.span.path))
                 {
@@ -756,6 +872,75 @@ pub(crate) fn search_hybrid(
                     .entry(node.id.clone())
                     .or_insert(node.span.start_line);
                 node_cache.insert(node.id.clone(), node);
+            }
+
+            if word.len() >= 4 && word.is_ascii() {
+                let sub_pat = format!("%{escaped}%");
+                let rows = subword_stmt.query_map(params![sub_pat], row_json::<Node>)?;
+                let mut sub_rank = 0usize;
+                for row in rows {
+                    let node = row?;
+                    if seen_word_ids.contains(&node.id)
+                        || matched_ident_nodes
+                            .get(&node.id)
+                            .is_some_and(|subs| subs.contains(word.as_str()))
+                        || !path_in_scope(&node.span.path, scope_paths)
+                        || !symbol_matches_query_word(&node.name, word)
+                    {
+                        continue;
+                    }
+                    seen_word_ids.insert(node.id.clone());
+                    let t_mult = if !test_requested
+                        && (node.kind == "test" || frameworks_like_test(&node.span.path))
+                    {
+                        0.28
+                    } else {
+                        1.0
+                    };
+                    *rrf_scores.entry(node.id.clone()).or_default() +=
+                        (0.92 * t_mult) / (rrf_k + sub_rank as f64 + 2.0);
+                    sources.entry(node.id.clone()).or_default().insert("symbol");
+                    line_hints
+                        .entry(node.id.clone())
+                        .or_insert(node.span.start_line);
+                    node_cache.insert(node.id.clone(), node);
+                    sub_rank += 1;
+                    if sub_rank >= 8 {
+                        break;
+                    }
+                }
+            }
+
+            if word.is_ascii() && !is_generic_file_stem(word) {
+                let p_nested = format!("%/{escaped}.%");
+                let p_root = format!("{escaped}.%");
+                let rows = file_stem_stmt.query_map(params![p_nested, p_root], row_json::<Node>)?;
+                let mut stem_rank = 0usize;
+                for row in rows {
+                    let node = row?;
+                    if seen_word_ids.contains(&node.id)
+                        || matched_ident_nodes
+                            .get(&node.id)
+                            .is_some_and(|subs| subs.contains(word.as_str()))
+                        || !path_in_scope(&node.span.path, scope_paths)
+                        || is_barrel_path(&node.span.path)
+                        || (!test_requested && is_supporting_node(&node))
+                        || !file_stem_equals(&node.span.path, word)
+                    {
+                        continue;
+                    }
+                    *rrf_scores.entry(node.id.clone()).or_default() +=
+                        0.85 / (rrf_k + stem_rank as f64 + 2.0);
+                    sources.entry(node.id.clone()).or_default().insert("symbol");
+                    line_hints
+                        .entry(node.id.clone())
+                        .or_insert(node.span.start_line);
+                    node_cache.insert(node.id.clone(), node);
+                    stem_rank += 1;
+                    if stem_rank >= 6 {
+                        break;
+                    }
+                }
             }
         }
     }

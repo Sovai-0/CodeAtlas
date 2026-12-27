@@ -120,20 +120,22 @@ pub fn walk(builder: &mut AnalysisBuilder, root: Node<'_>, source: &str) {
             {
                 builder.add_entry_point(name, Some(&id), span.start_line, span.end_line);
             }
-            let mut typed_vars = parent
-                .as_ref()
-                .map(|p| p.typed_vars.borrow().clone())
-                .unwrap_or_default();
-            if let Some((Some(recv_var), recv_ty)) = go_recv {
-                typed_vars.insert(recv_var.to_string(), recv_ty);
+            if kind != "constant" {
+                let mut typed_vars = parent
+                    .as_ref()
+                    .map(|p| p.typed_vars.borrow().clone())
+                    .unwrap_or_default();
+                if let Some((Some(recv_var), recv_ty)) = go_recv {
+                    typed_vars.insert(recv_var.to_string(), recv_ty);
+                }
+                collect_scope_types(node, source, &mut typed_vars);
+                parent = Some(Scope {
+                    id,
+                    name: qualified,
+                    kind,
+                    typed_vars: Rc::new(RefCell::new(typed_vars)),
+                });
             }
-            collect_scope_types(node, source, &mut typed_vars);
-            parent = Some(Scope {
-                id,
-                name: qualified,
-                kind,
-                typed_vars: Rc::new(RefCell::new(typed_vars)),
-            });
         } else if let Some(scope) = parent.as_ref() {
             collect_local_var_type(node, source, &mut scope.typed_vars.borrow_mut());
         }
@@ -368,6 +370,32 @@ fn declaration<'a>(
         | "namespace_definition"
         | "namespace_declaration"
         | "file_scoped_namespace_declaration" => "namespace",
+        "const_item" | "static_item" => "constant",
+        "const_spec" if parent.is_none() => "constant",
+        "property_declaration" if member && text(node, source).contains("=>") => "method",
+        "field_declaration"
+            if member
+                && text(node, source)
+                    .split_whitespace()
+                    .take(4)
+                    .any(|tok| tok == "const") =>
+        {
+            name = node
+                .children(&mut node.walk())
+                .find(|c| c.kind() == "variable_declaration")
+                .and_then(|vd| {
+                    let mut cur = vd.walk();
+                    let found = vd
+                        .named_children(&mut cur)
+                        .find(|c| c.kind() == "variable_declarator");
+                    found
+                })
+                .and_then(|decl| {
+                    field_text(decl, "name", source)
+                        .or_else(|| decl.named_child(0).map(|c| text(c, source)))
+                });
+            "constant"
+        }
         "variable_declarator"
             if node.child_by_field_name("value").is_some_and(|value| {
                 matches!(
@@ -377,6 +405,21 @@ fn declaration<'a>(
             }) =>
         {
             "function"
+        }
+        "variable_declarator"
+            if parent.is_none()
+                && node.parent().is_some_and(|p| {
+                    p.kind() == "lexical_declaration"
+                        && text(p, source).trim_start().starts_with("const ")
+                })
+                && node.child_by_field_name("value").is_some_and(|val| {
+                    !matches!(
+                        val.kind(),
+                        "call_expression" | "await_expression" | "new_expression"
+                    )
+                }) =>
+        {
+            "constant"
         }
         "create_table" | "create_view" => {
             if name.is_none() {

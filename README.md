@@ -2,23 +2,27 @@
 
 English · [Русский](README.ru.md)
 
+[![Release](https://img.shields.io/github/v/release/Sovai-0/CodeAtlas?label=release&color=1f6feb)](https://github.com/Sovai-0/CodeAtlas/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache--2.0%20%2B%20Commons%20Clause-2ea043)](LICENSE)
+[![CodeAtlas MCP server](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas/badges/score.svg)](https://glama.ai/mcp/servers/Sovai-0/CodeAtlas)
+
 CodeAtlas helps your coding agent find the lines that answer a question. Indexing, search and the embedding model run locally without an API key. Your agent may send retrieved context to its provider.
 
-**[Download the latest stable release](https://github.com/Sovai-0/CodeAtlas/releases/latest)** · [What changed in 0.6.0](CHANGELOG.md#en)
+**[Download the latest stable release](https://github.com/Sovai-0/CodeAtlas/releases/latest)** · [What changed in 0.6.1](CHANGELOG.md#en)
 
 “When is shipping free?” → `shipping.py:1–4` → the agent reads the condition and verifies that an order of 50 or more returns 0.
 
 ![Desktop Context with the ParcelDemo sample](docs/first-context.png)
 
-## Installation and upgrade to 0.6.0
+## Installation and upgrade to 0.6.1
 
-This guide covers **0.6.0**. Check the version on the release page before installing. Choose Desktop for the graph and guided setup, or the portable CLI for terminal use.
+This guide covers **0.6.1**. Check the version on the release page before installing. Choose Desktop for the graph and guided setup, or the portable CLI for terminal use.
 
 | Platform | Desktop | Portable CLI |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [ZIP](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-windows-x64.zip) |
-| macOS Apple Silicon (arm64) | [DMG](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-macos-arm64.tar.gz) |
-| Linux x64 (Debian / Ubuntu) | [DEB](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-linux-x64.tar.gz) |
+| Windows x64 | [EXE](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_x64-setup.exe) | [ZIP](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-windows-x64.zip) |
+| macOS Apple Silicon (arm64) | [DMG](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_aarch64.dmg) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-macos-arm64.tar.gz) |
+| Linux x64 (Debian / Ubuntu) | [DEB](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_amd64.deb) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-linux-x64.tar.gz) |
 
 Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
 
@@ -115,6 +119,7 @@ New Git projects keep `.codeatlas/` local by default. At first initialization Co
 - **Import memory** opens a preview. Use only trusted backups. Review each conflict and select **Keep current** or **Use incoming**. Conventions are compared as a single group. By default local-only entries stay in place. Select a folder for the automatic safety copy to start restoring. If the project has no index, build it afterwards.
 - After an interruption, preview the same file again to finish, or import the safety copy to roll back. **Exact recovery** removes local-only items and uses every incoming version. Review these removals before continuing. Invalid or unsupported records block the restore.
 - Without Git, or if the local rule fails, new folders get an internal ignore rule. If warned, check `git status --porcelain` and `git ls-files -- .codeatlas/memory` before staging anything.
+- For bundlers that only inspect the root `.gitignore`, choose **Preview .gitignore**, then **Apply rule** (or run `codeatlas git-ignore` and apply with `codeatlas git-ignore --apply <token>`). Verify how `/.codeatlas/` affects shared memory before committing.
 
 ### Local MCP activity
 
@@ -248,7 +253,7 @@ args = ['serve']
 
 | Tool | Purpose |
 | --- | --- |
-| `atlas_context` | Primary turn-1 tool. Builds progressive `L0`–`L4` task context with a target `o200k_base` BPE budget (`[read]`, `[chain]`, `[proof]`, `[focus]`, `hub:N` blast radius, recalled `[memory]`, and session delta). |
+| `atlas_context` | Primary turn-1 tool. Builds progressive `L0`–`L4` task context with a target `o200k_base` BPE budget (`[excerpt]`, `[read]`, `[chain]`, `[proof]`, `[focus]`, `hub:N` blast radius, recalled `[memory]`, and session delta). |
 | `atlas_inspect` | Deep-dive a symbol, route, file, or module: execution trace (`mode="flow"`), shortest structural path `A <-> B` (`mode="path"` with `to`), blast radius (`"impact"`), `"callers"`, `"callees"`, `"deps"`, `"tests"`, or `"symbol"`. |
 | `atlas_search` | Fast 5-signal hybrid RRF search (`"all"`, `"symbol"`, or `"semantic"`) without dumping raw file blobs. |
 | `atlas_delta` | Returns only AST symbol, signature, architecture, and test changes since a revision or agent session watermark. |

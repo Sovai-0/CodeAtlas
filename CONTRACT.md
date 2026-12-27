@@ -1,6 +1,6 @@
-# CodeAtlas v0.3.4 Integration Contract
+# CodeAtlas v0.6.1 Integration Contract
 
-The Rust workspace uses `atlas-contract` (`SCHEMA_VERSION = 2`) for persisted per-file facts and graph DTOs. All paths in facts use forward slashes and are project-relative. Lines are one-based, inclusive. Node IDs stay stable when lines move. Symbol nodes carry `signature`, `doc`, `sig_hash`, and `body_hash` metadata so AST-level symbol diffs and semantic embeddings avoid recomputation when line numbers shift.
+The Rust workspace uses `atlas-contract` (`SCHEMA_VERSION = 2`) and `atlas-engine` (`ANALYZER_VERSION = 4`) for persisted per-file facts and graph DTOs. All paths in facts use forward slashes and are project-relative. Lines are one-based, inclusive. Node IDs stay stable when lines move. Symbol nodes carry `signature`, `doc`, `sig_hash`, and `body_hash` metadata so AST-level symbol diffs and semantic embeddings avoid recomputation when line numbers shift.
 
 ## Analyzer (`atlas-engine`)
 
@@ -20,8 +20,8 @@ Database and dataflow edges from Prisma calls can carry an optional `operation` 
 
 | Tool | Purpose |
 | --- | --- |
-| `atlas_context` | Progressive `L0`–`L4` context builder (`L2` default) with real `o200k_base` BPE token budgeter, adaptive relevance drop-off, session auto-delta, and project memory |
-| `atlas_inspect` | Unified inspector (`mode`: `impact`, `flow`, `symbol`, `callers`, `callees`, `deps`, `tests`, `module`) |
+| `atlas_context` | Progressive `L0`–`L4` context builder (`L2` default, including a budget-guarded `[excerpt]` for the primary `[read]` window when `max_tokens >= 900`) with real `o200k_base` BPE token budgeter, adaptive relevance drop-off, session auto-delta, and project memory |
+| `atlas_inspect` | Unified inspector (`mode`: `impact`, `flow`, `path` with `to`, `symbol`, `callers`, `callees`, `deps`, `tests`, `module`) |
 | `atlas_search` | 5-signal Reciprocal Rank Fusion (Exact/Prefix Symbol + AST FTS5 BM25 + Local `multilingual-e5-small` INT8 ONNX + Graph Boost + Memory) |
 | `atlas_delta` | AST symbol/signature/body/architecture/test diff since `since_rev` or verified `session_id` watermark |
 | `atlas_memory` | Persistent `.codeatlas/memory/*.jsonl` (`decision`, `solved_bug`, `known_issue`, `convention`) with symbol anchor staleness verification |

@@ -17,9 +17,9 @@ use pack_session::{
     refresh_pack_staleness, ContextSessionMode,
 };
 use search::{
-    asks_for_edit, asks_for_implementation, has_direct_evidence, has_flow_markers,
-    is_supporting_node, is_test_node, is_test_term, is_tooling_node, path_in_scope, search_hybrid,
-    tokens, RankedCandidate,
+    asks_for_edit, asks_for_implementation, frameworks_like_test, has_direct_evidence,
+    has_flow_markers, is_supporting_node, is_test_node, is_test_term, is_tooling_node,
+    path_in_scope, search_hybrid, tokens, RankedCandidate,
 };
 use topology::{
     caller_impact_info, compute_l0_topology, format_shortest_path_line, shortest_path_between,
@@ -153,6 +153,8 @@ pub struct ContextPack {
     pub proofs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_spans: Vec<Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_excerpt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_evidence: Option<String>,
     #[serde(default)]
@@ -549,10 +551,10 @@ pub(crate) fn build_context(
     let detail_key =
         serde_json::to_string(&("context-v10", level.as_str(), max_tokens, scope_paths))?;
     let mut query_key = serde_json::to_string(&(&detail_key, query.trim()))?;
-    query_key.push_str(":ranking-v6");
+    query_key.push_str(":ranking-v7");
     // Invalidate L2 read plans and repeat shortcuts, not delivered symbol fingerprints.
     if level == ContextLevel::L2 {
-        query_key.push_str(":read-v3");
+        query_key.push_str(":read-v4");
     }
     let mode = memory::mode::load(root)?;
     query_key.push_str(&mode.epoch);
@@ -1263,6 +1265,53 @@ pub(crate) fn build_context(
                 item.seen_unchanged = true;
                 item.relations.clear();
                 item.code_slice = None;
+            }
+        }
+    }
+    if level == ContextLevel::L2
+        && max_tokens >= 900
+        && !pack.small_repo_complete
+        && !pack.stale
+        && pack
+            .items
+            .first()
+            .is_some_and(|first| !first.seen_unchanged && !is_supporting_node(&first.node))
+    {
+        if let Some(primary_span) = pack
+            .read_spans
+            .first()
+            .filter(|s| !frameworks_like_test(&s.path) && s.end_line >= s.start_line)
+        {
+            if let Some((_, full_text, _)) = stored_file(&db, &primary_span.path)? {
+                let mut end_line = primary_span
+                    .end_line
+                    .min(primary_span.start_line.saturating_add(31));
+                // Merge an immediately adjacent second span in the same file when compact (e.g. type + validator)
+                if let Some(second) = pack.read_spans.get(1) {
+                    if second.path == primary_span.path
+                        && second.start_line <= end_line.saturating_add(1)
+                        && second.end_line.saturating_sub(primary_span.start_line) <= 42
+                    {
+                        end_line = second.end_line;
+                    }
+                }
+                let src_lines: Vec<&str> = full_text.lines().collect();
+                let s_idx =
+                    (primary_span.start_line.saturating_sub(1) as usize).min(src_lines.len());
+                let e_idx = (end_line as usize).min(src_lines.len());
+                if s_idx < e_idx {
+                    let mut excerpt = format!("{}:{}-{}\n", primary_span.path, s_idx + 1, e_idx);
+                    for (offset, line_text) in src_lines[s_idx..e_idx].iter().enumerate() {
+                        excerpt.push_str(&format!("{}: {}\n", s_idx + 1 + offset, line_text));
+                    }
+                    if budget::count_tokens(&excerpt) <= 340 {
+                        pack.primary_excerpt = Some(excerpt);
+                        let projected = budget::count_tokens(&format::render_context_acf(&pack));
+                        if projected > (max_tokens * 82 / 100) {
+                            pack.primary_excerpt = None;
+                        }
+                    }
+                }
             }
         }
     }

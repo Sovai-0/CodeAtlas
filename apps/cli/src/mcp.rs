@@ -27,33 +27,28 @@ use std::{
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ContextArgs {
-    /// Task description, bug symptom (any language), symbol, or path.
+    /// Short 3-6 term query, symbol, or path.
     query: String,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
+    /// Repo name or root path (multi-repo only).
     project: Option<String>,
-    /// Detail level: L0 (map), L1 (targets), L2 (targets+graph, default), L3 (+code slices), L4 (full).
+    /// L0 (map), L1 (targets), L2 (graph+excerpt, default), L3 (+slices), L4 (full).
     level: Option<String>,
-    /// BPE budget. One bare target span may exceed a small positive budget.
+    /// BPE token budget.
     max_tokens: Option<usize>,
-    /// Optional persistent session ID. If omitted, history lives in this server process.
     session_id: Option<String>,
-    /// Optional explicit revision for delta attachment.
     since_rev: Option<u64>,
-    /// Optional path prefixes to restrict scope.
     scope_paths: Option<Vec<String>>,
-    /// Output format: "acf" (compact text, default) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct InspectArgs {
-    /// Stable node ID, symbol name, route, or project-relative file path.
+    /// Node ID, symbol, route, or relative path.
     target: String,
-    /// Optional destination symbol/file to compute the shortest structural path (`target` -> `to`).
+    /// Destination symbol/file for `mode="path"`.
     to: Option<String>,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
-    /// Mode: "impact" (default), "flow", "path" (requires `to`), "symbol", "callers", "callees", "deps", "tests", or "module".
+    /// "impact" (default), "flow", "path" (with `to`), "symbol", "callers", "callees", "deps", "tests", or "module".
     mode: Option<String>,
     depth: Option<usize>,
     limit: Option<usize>,
@@ -62,11 +57,9 @@ struct InspectArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchArgs {
-    /// Symbol name, natural-language query, or code phrase.
     query: String,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
-    /// Search mode: "all" (hybrid RRF, default), "symbol", or "semantic".
+    /// "all" (default), "symbol", or "semantic".
     mode: Option<String>,
     limit: Option<usize>,
     format: Option<String>,
@@ -74,28 +67,23 @@ struct SearchArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DeltaArgs {
-    /// Base index revision (optional if session_id was previously registered).
     since_rev: Option<u64>,
-    /// Session ID to check last delivered revision watermark.
     session_id: Option<String>,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct MemoryArgs {
-    /// Action: "search", "record", "list", or "archive".
+    /// "search", "record", "list", or "archive".
     action: String,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
-    /// Memory kind (for record): "decision", "solved_bug", "known_issue", or "convention".
+    /// "decision", "solved_bug", "known_issue", or "convention".
     kind: Option<String>,
     query: Option<String>,
     title: Option<String>,
     summary: Option<String>,
     details: Option<String>,
-    /// Linked symbol names, node IDs, or file paths for staleness verification.
     anchors: Option<Vec<String>>,
     tags: Option<Vec<String>>,
     id: Option<String>,
@@ -105,9 +93,8 @@ struct MemoryArgs {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct HandoffArgs {
-    /// Action: "create", "get", "claim", "complete", or "list".
+    /// "create", "get", "claim", "complete", or "list".
     action: String,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     task_id: Option<String>,
     title: Option<String>,
@@ -126,7 +113,6 @@ struct HandoffArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RefreshArgs {
     rebuild: Option<bool>,
-    /// Workspace root (or child repository name/relative path in a multi-repo parent folder). Omit in a single indexed repository.
     project: Option<String>,
     format: Option<String>,
 }
@@ -616,7 +602,7 @@ impl Atlas {
     fn instructions(&self) -> String {
         match self.explicit.as_deref().or(self.startup.as_deref()) {
             Some(root) if atlas_core::has_index(root) => format!(
-                "Indexed workspace: {}. Start with `atlas_context` using a short 3-6 term query (avoid 10+ keyword dumps). Read the required `[read]` windows and short ranges around any remaining cited call sites, then answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. After `git merge` or branch switches adding new modules, re-query `atlas_context` (call `atlas_refresh` if `stale=1`). Omit `project` in this workspace.",
+                "Indexed workspace: {}. Start with `atlas_context` using a short 3-6 term query (avoid 10+ keyword dumps). Check `[excerpt]`, `[chain]`, and `[proof]` first; do not re-read lines already shown in `[excerpt]`, only read remaining `[read]` windows you still need, then answer or edit when covered. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. Skip `atlas_memory` recording on routine lookups and localized fixes. After `git merge` or branch switches, re-query `atlas_context` (`atlas_refresh` if `stale=1`). Omit `project` here.",
                 root.display()
             ),
             Some(_) => "CodeAtlas: this workspace is not indexed. Do not call CodeAtlas tools here.".into(),
@@ -631,7 +617,7 @@ impl Atlas {
                     let example = atlas_core::project_name(&discovered[0]);
                     let repos = format_repo_choices(self.cwd.as_deref(), &discovered);
                     return format!(
-                        "Multi-repository workspace ({parent}) with {} indexed child {}: {repos}. Pass `project` (repository name like \"{example}\", relative path, or full path) on every CodeAtlas tool call. Start with `atlas_context` using a short 3-6 term query (avoid 10+ keyword dumps) and `project`, then read the required `[read]` windows and short ranges around any remaining cited call sites under that repository's folder, and answer when the evidence covers the task. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. After `git merge` or branch switches adding new modules, re-query `atlas_context` (call `atlas_refresh` if `stale=1`).",
+                        "Multi-repository workspace ({parent}) with {} indexed child {}: {repos}. Pass `project` (e.g. \"{example}\") on every CodeAtlas call. Start with `atlas_context` using a short 3-6 term query and `project`, check `[excerpt]`, `[chain]`, and `[proof]` first without re-reading lines already in `[excerpt]`, read only remaining `[read]` windows under that repo, and answer or edit when covered. Use one focused `atlas_inspect` for a missing link on a known target or one `atlas_search` for a missing target. Skip `atlas_memory` recording on localized fixes. After `git merge` or branch switches, re-query `atlas_context` (`atlas_refresh` if `stale=1`).",
                         discovered.len(),
                         if discovered.len() == 1 { "repository" } else { "repositories" },
                     );
@@ -659,7 +645,7 @@ fn wants_json(fmt: Option<&str>) -> bool {
 #[tool_router]
 impl Atlas {
     #[tool(
-        description = "Primary context tool: returns progressive L0-L4 task context (ranked file:line spans, symbol signatures, call/test graph, project memory, and session delta) with a BPE budget"
+        description = "Primary turn-1 tool: ranked L0-L4 context ([excerpt], [read], [chain], [proof], [focus], memory, delta) within a BPE budget"
     )]
     async fn atlas_context(
         &self,
@@ -704,7 +690,7 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Inspect a symbol, file, route, or module: trace feature execution flow (mode='flow'), shortest path between two symbols (mode='path' with `to`), change impact ('impact'), definition ('symbol'), callers, callees, deps, or tests"
+        description = "Inspect target flow, shortest path (`mode='path'` + `to`), impact, symbol, callers, callees, deps, tests, or module"
     )]
     async fn atlas_inspect(
         &self,
@@ -839,7 +825,7 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Fast hybrid RRF search across symbols, AST FTS5, and local multilingual embeddings without returning bloated snippets"
+        description = "Hybrid RRF search across symbols, AST FTS5, and local multilingual embeddings"
     )]
     async fn atlas_search(
         &self,
@@ -865,7 +851,7 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Return only AST symbol, signature, architecture, and test changes since a revision or agent session watermark"
+        description = "AST symbol, signature, architecture, and test diff since revision or session_id"
     )]
     async fn atlas_delta(
         &self,
@@ -883,7 +869,7 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Read or record persistent project memory (decisions, solved_bugs, known_issues, conventions) with automatic symbol anchor staleness checks"
+        description = "Search, list, record, or archive persistent project notes (architectural decisions, solved_bugs, known_issues, conventions)"
     )]
     async fn atlas_memory(
         &self,
@@ -951,9 +937,7 @@ impl Atlas {
         }
     }
 
-    #[tool(
-        description = "Coordinate tasks and pre-packaged scoped context across agents (Codex, Antigravity, Claude Code) with file lock tracking"
-    )]
+    #[tool(description = "Multi-agent subtask handoff and file lock coordination")]
     async fn atlas_handoff(
         &self,
         Parameters(args): Parameters<HandoffArgs>,
@@ -1053,7 +1037,7 @@ impl Atlas {
         }
     }
 
-    #[tool(description = "Incrementally scan changed files and update the local CodeAtlas index")]
+    #[tool(description = "Incrementally scan changed files and update the CodeAtlas index")]
     async fn atlas_refresh(
         &self,
         Parameters(args): Parameters<RefreshArgs>,

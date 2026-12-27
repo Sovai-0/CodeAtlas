@@ -12,12 +12,25 @@ use std::{
 };
 
 pub const GUIDE: &str = "\
+1. Call `atlas_context` first with a short focused query (3-6 terms or known symbol names; avoid dumping 10+ mixed keywords). Default level is `L2`. Pass `project` only when serving multiple repositories.\n\
+2. Check `[excerpt]`, `[chain]`, and `[proof]` first; do not re-read lines already shown in `[excerpt]`. Read the relevant L2 `[read]` windows you still need to inspect or edit. Use one `atlas_inspect` (`flow`, `impact`, or `path` with `to`) for a missing link on known targets, or one `atlas_search` for a missing target.\n\
+3. After `git merge`, `rebase`, or branch switches adding new modules, call `atlas_context` again for the merged area (run `atlas_refresh` first if `stale=1`).\n\
+4. Call `atlas_memory({ action: \"record\", ... })` only for non-trivial architectural decisions or when the user asks to save a project note; skip it on routine lookups and localized bug fixes.";
+
+pub const GLOBAL_GUIDE: &str = "\
+When `codeatlas` MCP tools are available and the active workspace (or a child repository) is indexed:\n\
+1. Call `atlas_context` first with a short focused query (3-6 terms or known symbol names; avoid dumping 10+ mixed keywords). Default level is `L2`. Pass `project` (repository name or path) when working across multiple repositories or when prompted. In unindexed folders where CodeAtlas tools are hidden or report not indexed, use standard search and file-reading tools directly.\n\
+2. Check `[excerpt]`, `[chain]`, and `[proof]` first; do not re-read lines already shown in `[excerpt]`. Read the relevant L2 `[read]` windows you still need to inspect or edit. Use one `atlas_inspect` (`flow`, `impact`, or `path` with `to`) for a missing link on known targets, or one `atlas_search` for a missing target.\n\
+3. After `git merge`, `rebase`, or branch switches adding new modules, call `atlas_context` again for the merged area (run `atlas_refresh` first if `stale=1`).\n\
+4. Call `atlas_memory({ action: \"record\", ... })` only for non-trivial architectural decisions or when the user asks to save a project note; skip it on routine lookups and localized bug fixes.";
+
+pub(crate) const GUIDE_V050: &str = "\
 1. Call `atlas_context` first with a short focused query (3-6 terms or known symbol names; avoid dumping 10+ mixed keywords). The default level is `L2`. Pass `project` when the MCP server serves multiple repositories or has no workspace.\n\
 2. Check `[chain]` and `[proof]` first, then Read the relevant L2 `[read]` windows you still need to inspect or edit. Stop navigating when those lines answer the task. Use one `atlas_inspect` (`flow`, `impact`, or `path` with `to`) for a missing link on known targets, or one `atlas_search` for a missing target.\n\
 3. After `git merge`, `rebase`, or branch switches that bring in new modules, call `atlas_context` again for the merged area (run `atlas_refresh` first if the header shows `stale=1`).\n\
 4. Record key bug fixes or architectural choices via `atlas_memory({ action: \"record\", kind: \"solved_bug\"|\"decision\", title, summary, anchors })` (or `atlas_handoff`).";
 
-pub const GLOBAL_GUIDE: &str = "\
+pub(crate) const GLOBAL_GUIDE_V050: &str = "\
 When `codeatlas` MCP tools are available and the active workspace (or a child repository) is indexed:\n\
 1. Call `atlas_context` first with a short focused query (3-6 terms or known symbol names; avoid dumping 10+ mixed keywords). The default level is `L2`. Pass `project` (repository name or path) when working across multiple repositories or when prompted. In unindexed folders where CodeAtlas tools are hidden or report not indexed, use standard search and file-reading tools directly.\n\
 2. Check `[chain]` and `[proof]` first, then Read the relevant L2 `[read]` windows you still need to inspect or edit. Stop navigating when those lines answer the task. Use one `atlas_inspect` (`flow`, `impact`, or `path` with `to`) for a missing link on known targets, or one `atlas_search` for a missing target.\n\

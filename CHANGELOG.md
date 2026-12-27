@@ -1,10 +1,17 @@
-# CodeAtlas 0.6.0
+# CodeAtlas 0.6.1
 
 [English](#en) · [Русский](#ru)
 
 <a id="en"></a>
 
-## Changes since 0.5.0
+## Changes in 0.6.1
+
+- **Turn-1 `[excerpt]` in `L2` context:** `atlas_context` (`L2`, budgets `>= 900` BPE) now includes a budget-guarded, line-numbered `[excerpt]` for the primary `[read]` window so coding agents can answer or `apply_patch` directly without an extra shell file-read round-trip. Tight budgets automatically drop `[excerpt]` first.
+- **Lower session token overhead:** Compacted the 7-tool MCP JSON schema by >50% and refined project/global agent guides to skip routine `atlas_memory` writes on localized bug fixes while upgrading `0.5.0`/`0.6.0` guide blocks seamlessly.
+- **Polyglot search & AST analyzer (`ANALYZER_VERSION = 4`):** Added top-level `const` extraction for Go, Rust, TypeScript/JavaScript, and C# (`const` fields and expression-bodied `=>` properties), camelCase/subword boundary symbol matching (`autostart` → `SetAutoStart`, `occlusion` → `UpdatePreviewOcclusion`), filename-stem symbol boosting (`idle` → `cmd/labweb/idle.go`), multi-term protection against single-identifier hijack, and secondary focus `[read]` coverage.
+- **Early `.codeatlas/.gitignore` creation & Desktop polish:** `.codeatlas/.gitignore` is now written before SQLite opens `index.db-shm` (preventing bundler watcher races during first indexing), alongside the post-`0.6.0` repository selection and agent modal UI refinements.
+
+## Changes in 0.6.0 (since 0.5.0)
 
 **Removing a repository from Desktop now keeps its index and memory.** Use **Manage project data** to rebuild the index or explicitly delete project data. Review the affected paths before confirming.
 
@@ -44,7 +51,14 @@
 
 <a id="ru"></a>
 
-## Что изменилось с 0.5.0
+## Что изменилось в 0.6.1
+
+- **Блок `[excerpt]` с номерами строк прямо в `L2`:** при стандартном бюджете (`>= 900` BPE) `atlas_context` сразу включает компактный нумерованный срез `[excerpt]` для главного окна `[read]`, позволяя агенту отвечать или применять `apply_patch` без лишнего чтения файла через оболочку. При малом бюджете `[excerpt]` отбрасывается первым.
+- **Меньше расход токенов в сессиях агентов:** JSON-схема 7 инструментов MCP сжата более чем вдвое; обновлённые проектные и глобальные инструкции `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` исключают лишний ход записи в `atlas_memory` на мелких локальных правках и автоматически обновляют блоки версий `0.5.0`/`0.6.0`.
+- **Кросс-языковой поиск и анализатор (`ANALYZER_VERSION = 4`):** добавлено извлечение констант верхнего уровня в Go, Rust, TypeScript/JavaScript и C# (`const`-поля и вычисляемые `=>`-свойства), поиск символов по границам `camelCase` и слитным подсловам (`autostart` → `SetAutoStart`, `occlusion` → `UpdatePreviewOcclusion`), буст символов по имени файла (`idle` → `cmd/labweb/idle.go`), защита многословных запросов от перехвата одиночным именем класса и окна `[read]` для вторичных символов `[focus]`.
+- **Защита от гонок сборщиков и доработки UI/документации:** внутренний `.codeatlas/.gitignore` теперь создаётся до открытия SQLite `index.db-shm`; синхронизирован русский перевод `README.ru.md` и прямые ссылки загрузки.
+
+## Что изменилось в 0.6.0 (с 0.5.0)
 
 **При удалении репозитория из списка Desktop сохраняет индекс и память.** Для очистки индекса или явного удаления данных открой **Управление данными**. Перед подтверждением проверь список путей.
 

@@ -9,7 +9,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use tree_sitter::{Language, Parser};
 
-pub const ANALYZER_VERSION: u32 = 3;
+pub const ANALYZER_VERSION: u32 = 4;
+
+pub fn uses_v4_analysis(path: &str) -> bool {
+    matches!(
+        language(path, "").0,
+        "Go" | "Rust" | "C#" | "TypeScript" | "TSX" | "JavaScript"
+    )
+}
 
 pub fn uses_prisma_analysis(path: &str) -> bool {
     matches!(language(path, "").0, "JavaScript" | "TypeScript" | "TSX")

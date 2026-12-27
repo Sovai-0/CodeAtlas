@@ -242,6 +242,27 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
         out.push('\n');
     }
 
+    if let Some(raw_excerpt) = &pack.primary_excerpt {
+        out.push_str("[excerpt]\n");
+        let mut lines = raw_excerpt.lines();
+        if let Some(header) = lines.next() {
+            let mut rendered_head = header.to_string();
+            for (path, alias) in &file_aliases {
+                let needle = format!("{path}:");
+                if rendered_head.starts_with(&needle) {
+                    rendered_head = rendered_head.replacen(&needle, &format!("{alias}:"), 1);
+                    break;
+                }
+            }
+            out.push_str(&rendered_head);
+            out.push('\n');
+            for body_line in lines {
+                out.push_str(body_line);
+                out.push('\n');
+            }
+        }
+    }
+
     out.push_str("[focus]\n");
     for (idx, item) in pack.items.iter().enumerate() {
         let sym_alias = format!("S{}", idx + 1);
@@ -331,6 +352,8 @@ pub fn render_context_acf(pack: &ContextPack) -> String {
                 Some("target") => format!("[next] Weak target evidence. Use atlas_search for the specific missing target.{stale_note}\n"),
                 Some("write") => format!("[next] Write unconfirmed. Read [read]; for a missing link use atlas_inspect (flow, small limit).{stale_note}\n"),
                 Some("relation") => format!("[next] Relation unconfirmed. Read [read]; use atlas_inspect for the specific missing link.{stale_note}\n"),
+                _ if pack.primary_excerpt.is_some() && pack.read_spans.len() <= 1 => format!("[next] Primary [read] lines are shown in [excerpt]; answer or edit directly when they cover the task.{stale_note}\n"),
+                _ if pack.primary_excerpt.is_some() => format!("[next] First [read] window is shown in [excerpt] (do not re-read it); read remaining [read] spans only if needed.{stale_note}\n"),
                 _ if !pack.read_spans.is_empty() => format!("[next] Read [read] and short ranges around any required (at ...) sites. Answer when those lines cover the task.{stale_note}\n"),
                 _ if pack.stale => format!("[next] Index stale after recent file/branch changes: call atlas_refresh if newly merged files are missing.\n"),
                 _ => String::new(),

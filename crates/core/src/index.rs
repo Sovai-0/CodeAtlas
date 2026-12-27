@@ -307,6 +307,16 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
     let dir = index_dir(&root);
     let git_warning = crate::git::initialize(&root)?;
     fs::create_dir_all(&dir)?;
+    let inner_gitignore = dir.join(".gitignore");
+    if !inner_gitignore.exists() {
+        let _ = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&inner_gitignore)
+            .and_then(|mut f| {
+                std::io::Write::write_all(&mut f, exports::DOT_CODEATLAS_GITIGNORE.as_bytes())
+            });
+    }
     let lock_path = dir.join("writer.lock");
     reject_link(&lock_path)?;
     let lock = OpenOptions::new()
@@ -364,8 +374,12 @@ pub fn update(root: &Path, job: IndexJob<'_>) -> Result<Change> {
                             path,
                             old.get(path).map(|m| m.language.as_str()),
                         )
-                } else {
+                        || atlas_engine::uses_v4_analysis(path)
+                } else if previous.analyzer_version == 2 {
                     atlas_engine::uses_v3_analysis(path, old.get(path).map(|m| m.language.as_str()))
+                        || atlas_engine::uses_v4_analysis(path)
+                } else {
+                    atlas_engine::uses_v4_analysis(path)
                 })
     };
     let now_sec = now();

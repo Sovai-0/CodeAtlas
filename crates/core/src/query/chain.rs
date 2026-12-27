@@ -2,8 +2,8 @@ use super::{
     direct_edges, node_by_id, row_json,
     search::{
         diagnostic_guard_in_text, diagnostic_terms, frameworks_like_test, has_direct_evidence,
-        is_test_node, is_tooling_node, lexical_overlap, navigation_terms, path_in_scope,
-        searchable, tokens, RankedCandidate,
+        is_supporting_node, is_test_node, is_tooling_node, lexical_overlap, navigation_terms,
+        path_in_scope, searchable, tokens, RankedCandidate,
     },
     slice, stored_file,
 };
@@ -1078,7 +1078,19 @@ pub(crate) fn context_read_spans(
         let test_span_lines = if anchor_extent > 80 { 35 } else { 24 };
         window(&path, line, 2, test_span_lines, false, None)?;
     }
-    for evidence in &chain.reads {
+    for evidence in chain.reads.iter().take(2) {
+        window(&evidence.path, evidence.start_line, 4, 24, true, None)?;
+    }
+    for cand in candidates.iter().skip(1).take(2) {
+        if !is_supporting_node(&cand.node)
+            && !matches!(cand.node.kind.as_str(), "file" | "module" | "type")
+            && cand.score >= 0.48
+            && has_direct_evidence(cand)
+        {
+            window(&cand.node.span.path, cand.evidence_line, 4, 24, true, None)?;
+        }
+    }
+    for evidence in chain.reads.iter().skip(2) {
         window(&evidence.path, evidence.start_line, 4, 24, true, None)?;
     }
     Ok(result)

@@ -23,7 +23,7 @@ def check(tag):
     if missing:
         raise SystemExit(f"Missing release assets for {tag}: {sorted(missing)}")
     latest = "https://github.com/Sovai-0/CodeAtlas/releases/latest"
-    expected = {latest} | {f"{latest}/download/{file}" for file in portable}
+    expected = {latest} | {f"{latest}/download/{file}" for file in (installers | portable)}
     for name in ("README.md", "README.ru.md"):
         text = (Path(__file__).resolve().parents[1] / name).read_text(encoding="utf8")
         links = set(re.findall(r"\]\((https://github\.com/[^)]+/releases/[^)]+)\)", text))

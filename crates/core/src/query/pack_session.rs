@@ -164,6 +164,15 @@ pub(crate) fn enforce_pack_budget(pack: &mut ContextPack, query: &str) {
         return;
     }
 
+    // 0. Drop L2 primary excerpt first when budget is tight
+    if pack.primary_excerpt.take().is_some() {
+        cur = measure(pack);
+        if cur <= max_tokens {
+            pack.used_tokens = cur;
+            return;
+        }
+    }
+
     // 1. Drop [next] hint
     pack.omit_next = true;
     cur = measure(pack);

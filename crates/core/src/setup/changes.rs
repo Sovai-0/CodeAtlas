@@ -238,6 +238,17 @@ fn block_edit(
         ..Default::default()
     };
     let mut next = before.to_owned();
+    let prev_v050 = match kind {
+        "global" => Some(guide(&format!(
+            "## CodeAtlas (when active in workspace)\n\n{}",
+            crate::exports::GLOBAL_GUIDE_V050
+        ))),
+        "project" => Some(guide(&format!(
+            "## CodeAtlas\n\n{}",
+            crate::exports::GUIDE_V050
+        ))),
+        _ => None,
+    };
     let legacy = guide(LEGACY);
     if !toml && (before.contains(BEGIN) || before.contains(END)) {
         ensure!(
@@ -245,6 +256,17 @@ fn block_edit(
             REVIEW
         );
         if !remove {
+            if let Some(old_v050) = prev_v050
+                .as_ref()
+                .filter(|old| before.contains(old.as_str()))
+            {
+                next = before.replacen(old_v050, &fragment, 1);
+                return Ok(Edit {
+                    next,
+                    fragment,
+                    receipt,
+                });
+            }
             ensure!(
                 kind == "project"
                     && before.lines().any(|s| s == BEGIN)
@@ -263,10 +285,18 @@ fn block_edit(
     }
     if remove {
         let old = prior.context(REVIEW)?;
-        let start = before.find(&fragment).context(REVIEW)?;
-        let end = start + fragment.len();
+        let active_fragment = if before.contains(&fragment) {
+            &fragment
+        } else if let Some(old_v050) = prev_v050.as_ref().filter(|f| before.contains(f.as_str())) {
+            receipt.digest = hash(old_v050.as_bytes());
+            old_v050
+        } else {
+            anyhow::bail!(REVIEW);
+        };
+        let start = before.find(active_fragment).context(REVIEW)?;
+        let end = start + active_fragment.len();
         ensure!(
-            before.matches(&fragment).count() == 1
+            before.matches(active_fragment).count() == 1
                 && (start == 0 || before[..start].ends_with('\n'))
                 && (end == before.len() || before[end..].starts_with(nl)),
             REVIEW
