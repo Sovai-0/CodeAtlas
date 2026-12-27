@@ -119,7 +119,12 @@ export interface Span { path: string; start_line: number; end_line: number }
 export interface GraphNode { id: string; name: string; kind: string; language: string; span: Span; metadata?: Record<string, unknown> }
 export type Confidence = "explicit" | "resolved" | "inferred";
 export interface GraphEdge { source: string; target: string; kind: string; confidence: Confidence; evidence: Span; reason: string }
-export interface Reference { source: string; query: string; kind: string; evidence: Span }
+export interface Reference { source: string; query: string; kind: string; evidence: Span; operation?: string }
+export interface GraphPath {
+  from: GraphNode; to: GraphNode;
+  hops: { from: GraphNode; to: GraphNode; edge_kind: string; direction: "->" | "<-";
+    confidence: Confidence; evidence_path: string; evidence_line: number }[];
+}
 export interface GraphData { nodes: GraphNode[]; edges: GraphEdge[]; unresolved: Reference[]; truncated: boolean }
 export type GraphKind = "files" | "dependencies" | "calls" | "architecture" | "dataflow" | "api" | "impact" | "tests";
 export interface GraphRequest {

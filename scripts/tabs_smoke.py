@@ -62,6 +62,7 @@ def check(page, url, bridge):
     page.locator(".sections").get_by_text("Repositories").click()
     page.get_by_text("Open graph", exact=True).first.click()
     expect(page.get_by_text("No nodes for this view.")).to_be_visible()
+    page.get_by_text("Filters", exact=True).click()
     for label, bad, valid in [("Depth", ["", "0", "1.5", "5"], "4"),
                               ("Limit", ["", "9", "15", "33.5", "510"], "500")]:
         field = page.get_by_label(label, exact=True)

@@ -1529,6 +1529,9 @@ fn main() {
             memory_mode,
             open_memory_folder,
             project_graph,
+            project_graph::graph_path,
+            project_graph::open_graph_location,
+            project_graph::save_graph_png,
             project_search,
             project_source,
             project_context,
@@ -1538,6 +1541,8 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("CodeAtlas desktop failed");
 }
+
+mod project_graph;
 
 #[cfg(test)]
 mod dashboard_tests;

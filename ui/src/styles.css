@@ -208,6 +208,31 @@ input, select, .toolbar > *, .row > * { max-width: 100%; min-width: 0; }
 .app-actions button { flex: 0 0 auto; }
 .graphtab { overflow: auto; }
 .graphwrap { min-height: 200px; }
+.graph-actions, .graph-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 6px 0; font-size: 13px; }
+.graph-actions > * { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.graph-actions button, .graph-actions select, .graph-actions input { padding: 5px 8px; }
+.graph-actions input.grow { min-width: min(150px, 100%); }
+.graph-tools, .camera { padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.graph-tools { flex: none; max-height: 42vh; overflow: auto; }
+.graph-filters { align-items: flex-end; }
+.graph-filters label, .graph-dialog label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.graph-filters select, .graph-dialog input { color: var(--text); }
+.graph-focus { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; padding-bottom: 6px; }
+.graph-focus button { font-size: 12px; overflow-wrap: anywhere; }
+.camera { margin: 0; background: var(--surface2); padding-block: 6px; }
+.camera select { width: min(210px, 100%); }
+.content:has(.graph-full) { position: fixed; inset: 0; z-index: 20; background: var(--bg); }
+.legend { max-height: calc(100% - 24px); overflow: auto; overflow-wrap: anywhere; }
+.legend button { font-size: 12px; overflow-wrap: anywhere; padding: 3px 6px; }
+.graphtab .overlay { width: max-content; max-width: 95%; font-size: 12px; border-radius: 8px; }
+.graph-scrim { position: fixed; inset: 0; z-index: 40; }
+.graph-menu, .graph-dialog { border: 1px solid var(--border); padding: 16px; color: var(--text); background: var(--surface);
+  overflow: auto; overflow-wrap: anywhere; border-radius: 12px; box-shadow: 0 8px 32px #0003; }
+.graph-menu { position: fixed; width: min(340px, 100vw); max-height: min(300px, 100vh); }
+.graph-dialog { width: min(460px, 94vw); max-height: 90vh; }
+.graph-dialog h3 { margin-right: 42px; }
+.graph-dialog::backdrop { background: #0006; }
+.graph-dialog label, .graph-dialog li { margin-bottom: 10px; }
 .tabs { overflow: visible; }
 @media (max-width: 900px) {
   .app { flex-direction: column; }

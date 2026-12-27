@@ -1,12 +1,13 @@
 import { tr, locale, changeLanguage, message } from "./i18n";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import { ConnectAgentsModal } from "./ConnectAgentsModal";
 import { Activity } from "./Activity";
 import { Failures, isBusyPhase, needsAttention, Repositories, useBatch, useProjects } from "./Repositories";
 import { ProjectPath } from "./ProjectPath";
 import { VectorSetting } from "./FirstRun";
-import { QueryPane, validNumber } from "./QueryPane";
+import { QueryPane } from "./QueryPane";
+import { GraphTab, NodeActions } from "./GraphTab";
 import { IntegrationReview, applyChange, type Reviewed, type Task } from "./IntegrationReview";
 import { MemoryBackup } from "./MemoryBackup";
 import { MemoryTab } from "./MemoryTab";
@@ -14,10 +15,7 @@ import { MemoryModes } from "./MemoryModes";
 import { CleanupDialog } from "./CleanupDialog";
 import type * as T from "./types";
 
-const GraphView = lazy(() => import("./GraphView"));
-
 type Tab = "graph" | "search" | "context" | "changes" | "memory" | "metrics";
-const KINDS: T.GraphKind[] = ["files", "dependencies", "calls", "architecture", "dataflow", "api", "impact", "tests"];
 const TABS: Tab[] = ["graph", "search", "context", "memory", "changes", "metrics"];
 type Page = "Overview" | "Repositories" | "Activity" | "Settings";
 const pages = ["Overview", "Repositories", "Agents", "Activity", "Settings"] as const;
@@ -339,11 +337,13 @@ export default function App() {
         ) : (
           <>
             <nav className="tabs">{TABS.map((t) => <button key={t} className={t === tab ? "on" : ""} onClick={() => setTab(t)}>{tr(t)}</button>)}</nav>
-            {phase !== "ready" && !busy && !overview && <div className="notice">{tr("Index the project to explore its graph.")}</div>}
+            {tab !== "graph" && phase !== "ready" && !busy && !overview && <div className="notice">{tr("Index the project to explore its graph.")}</div>}
             <div className="content">
               <div className="panel">
                 <GraphTab key={JSON.stringify([root, memoryRevision])} root={root} visible={tab === "graph"} overview={overview} dark={theme === "dark"} focus={focus}
-                  selected={sel?.id} onSelect={select} onEdge={selectEdge} />
+                  selected={inspectors.graph?.sel?.id} onSelect={select} onEdge={selectEdge}
+                  onClear={() => setInspectors(prev => ({ ...prev, graph: undefined }))}
+                  onSource={span => inspect({}, span)} />
                 {(["search", "context"] as const).map(mode => (
                   <QueryPane key={JSON.stringify([root, memoryRevision, mode])} mode={mode} root={root}
                     active={tab === mode} revision={overview?.revision} selected={inspectors[mode]?.sel?.id} onPick={select} />
@@ -359,13 +359,11 @@ export default function App() {
                   {sourceError && <p role="alert">{sourceError}</p>}
                   {sel && <><h3>{sel.name}</h3>
                     <p className="muted">{sel.kind} · {sel.language}<br />{sel.span.path}:{sel.span.start_line}-{sel.span.end_line}</p>
-                    <div className="row">
-                      {(["calls", "impact", "tests"] as const).map((kind) => <button key={kind} onClick={() => {
+                    <NodeActions key={sel.id} project={root} node={sel} go={kind => {
                         setFocus({ id: sel.id, kind });
                         setTab("graph");
-                      }}>{tr(kind)}</button>)}
-                    </div></>}
-                  {relationship && <><h3>{relationship.kind}</h3><p>{relationship.reason}</p>
+                    }} /></>}
+                  {relationship && <><h3>{relationship.kind}</h3><p className="muted">{relationship.source} → {relationship.target}</p><p>{relationship.reason}</p>
                     <p className="muted">{relationship.confidence} · {relationship.evidence.path}:{relationship.evidence.start_line}</p></>}
                   {source && overview && inspectors[tab]?.revision !== overview.revision
                     ? <div className="notice">{tr("Index changed. Select the symbol again to reload the source.")}</div>
@@ -515,96 +513,6 @@ function GuideInstaller({ project, onError, onOpenConnect }: { project: string; 
     <button disabled={busy} onClick={onOpenConnect}>{tr("Connect MCP")}</button>
     <p className="muted">{tr("Global guides are available in Connect MCP.")}</p>
   </div>;
-}
-
-function GraphTab({ root, visible, overview, dark, focus, selected, onSelect, onEdge }: {
-  root: string; visible: boolean; overview: T.Overview | null; dark: boolean; selected?: string;
-  focus: { id: string; kind: T.GraphKind } | null;
-  onSelect: (n: T.GraphNode) => void; onEdge: (e: T.GraphEdge) => void;
-}) {
-  const [req, setReq] = useState<T.GraphRequest>({
-    kind: focus?.kind ?? "architecture", center: focus?.id,
-  });
-  const [filter, setFilter] = useState("");
-  const [depth, setDepth] = useState("1");
-  const [limit, setLimit] = useState("180");
-  const valid = validNumber(depth, 1, 4, 1) && validNumber(limit, 10, 500, 10);
-  const [failure, setFailure] = useState("");
-  const last = useRef<{ key: string }>();
-  const [data, setData] = useState<T.GraphData | null>(null);
-  const [loading, setLoading] = useState(false);
-  const langs = useMemo(() => Object.keys(overview?.languages ?? {}), [overview]);
-  const set = (p: Partial<T.GraphRequest>) => setReq((r) => ({ ...r, ...p }));
-  useEffect(() => {
-    if (focus) setReq((current) => ({ ...current, kind: focus.kind, center: focus.id, query: undefined }));
-  }, [focus]);
-
-  useEffect(() => {
-    if (!visible || !overview || !valid) return;
-    const options = { ...req, depth: Number(depth), limit: Number(limit) };
-    const key = JSON.stringify([root, overview.revision, options]);
-    if (key === last.current?.key) return;
-    const timer = setTimeout(() => {
-      const request = { key };
-      last.current = request;
-      setLoading(true);
-      setFailure("");
-      api.graph(root, options).then(graph => {
-        if (last.current === request) setData(graph);
-      }).catch(e => {
-        if (last.current === request) { setFailure(errMsg(e)); last.current = undefined; setLoading(false); }
-      }).finally(() => { if (last.current === request) setLoading(false); });
-    }, last.current ? 180 : 0);
-    return () => clearTimeout(timer);
-  }, [visible, root, overview, req, valid, depth, limit]);
-
-  if (!visible) return null;
-  return (
-    <div className="graphtab">
-      <div className="toolbar">
-        <select aria-label={tr("Graph view")} value={req.kind} onChange={(e) => set({ kind: e.target.value as T.GraphKind })}>
-          {KINDS.map((k) => <option key={k} value={k}>{tr(k)}</option>)}
-        </select>
-        <select aria-label={tr("Language")} value={req.language ?? ""} onChange={(e) => set({ language: e.target.value || undefined })}>
-          <option value="">{tr("all languages")}</option>{langs.map((l) => <option key={l}>{l}</option>)}
-        </select>
-        <select aria-label={tr("Evidence level")} value={req.confidence ?? ""} onChange={(e) => set({ confidence: (e.target.value || undefined) as T.Confidence | undefined })}>
-          <option value="">{tr("Any confidence")}</option><option value="explicit">{tr("Explicit")}</option>
-          <option value="resolved">{tr("Resolved")}</option><option value="inferred">{tr("Inferred")}</option>
-        </select>
-        <select aria-label={tr("Group nodes")} value={req.group ?? ""} onChange={(e) => set({ group: e.target.value || undefined })}>
-          <option value="">{tr("No groups")}</option><option value="module">{tr("By module")}</option>
-          <option value="directory">{tr("By directory")}</option><option value="language">{tr("By language")}</option>
-        </select>
-        <label>{tr("Depth")} <input type="number" required min={1} max={4} value={depth} onChange={e => setDepth(e.target.value)} /></label>
-        <label>{tr("Limit")} <input type="number" required min={10} max={500} step={10} value={limit} onChange={e => setLimit(e.target.value)} /></label>
-        <input className="grow" aria-label={tr("Graph search")} placeholder={tr("Find in graph…")} value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          onKeyDown={(e) => valid && e.key === "Enter" && set({ query: filter.trim() || undefined, center: undefined })} />
-        {req.center && <button onClick={() => set({ center: undefined })}>{tr("Clear focus")}</button>}
-      </div>
-      {!valid && <div className="notice">{tr("Depth must be 1–4. Limit must be 10–500 in steps of 10.")}</div>}
-      {failure && <div role="alert" className="error">{failure}<button disabled={!valid} onClick={() => set({})}>{tr("Retry")}</button></div>}
-      <div className="graphwrap">
-        {loading && <div className="overlay">{tr("Loading…")}</div>}
-        {data && data.nodes.length === 0 && !loading && <div className="overlay">{tr("No nodes for this view.")}</div>}
-        <Suspense fallback={<div className="overlay">{tr("Loading graph…")}</div>}>
-          <GraphView data={data} selected={selected} dark={dark} onSelect={onSelect} onExpand={(n) => set({ center: n.id })} onEdge={onEdge} />
-        </Suspense>
-        {data && <div className="legend">
-          {data.nodes.length} {tr("nodes ·")} {data.edges.length} {tr("edges")}
-          {data.unresolved.length > 0 && <details>
-            <summary>{data.unresolved.length} {tr("unresolved")}</summary>
-            <ul>{data.unresolved.slice(0, 15).map((entry, index) => <li key={index}>
-              {entry.query} · {entry.evidence.path}:{entry.evidence.start_line}
-            </li>)}</ul>
-          </details>}
-          {data.truncated && <b> {tr("· truncated")}</b>}
-          <span className="muted"> {tr("— click: source, double-click: focus")}</span>
-        </div>}
-      </div>
-    </div>
-  );
 }
 
 function ChangesTab({ onError }: { onError: (e: unknown) => void }) {
