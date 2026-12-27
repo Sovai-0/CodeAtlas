@@ -39,7 +39,10 @@ fn sample() -> Snapshot {
 
 fn choices(root: &Path, file: &Path) -> Choices {
     Choices {
-        token: inspect(root, file).unwrap().0.token,
+        token: preview(root, file).unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .into(),
         replace: vec![],
         exact: false,
     }
@@ -146,7 +149,14 @@ fn round_trip_and_conflicts() -> Result<()> {
     let view = preview(root, file)?;
     assert_eq!(view["new"].as_array().unwrap().len(), 4);
     assert!(!index_dir(root).exists());
-    restore(root, file, folder.path(), choices(root, file))?;
+    // A different spelling of the same directory must keep the preview valid.
+    fs::create_dir(root.join("child"))?;
+    restore(
+        root,
+        file,
+        folder.path(),
+        choices(&root.join("child/.."), file),
+    )?;
     assert_eq!(Snapshot::local(root)?.digest()?, original.digest()?);
     assert_eq!(
         restore(root, file, folder.path(), choices(root, file))?["changed"],
@@ -181,7 +191,8 @@ fn round_trip_and_conflicts() -> Result<()> {
 fn interrupted_restore_and_invalid_input() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let folder = tempfile::tempdir()?;
-    let root = dir.path();
+    let root = project_root(dir.path())?;
+    let root = root.as_path();
     let snapshot = sample();
     let file = save(&snapshot, folder.path())?;
     let mut before = snapshot.clone();
@@ -210,7 +221,7 @@ fn interrupted_restore_and_invalid_input() -> Result<()> {
     assert!(Snapshot::local(root)? == before);
     let mut data = Backup::read(&file)?;
     data.entries[0]["id"] = json!("");
-    exports::atomic_json(&file, &data)?;
+    exports::atomic_json(&file.canonicalize()?, &data)?;
     assert!(!inspect(root, &file)?.0.invalid.is_empty());
     assert!(restore(root, &file, folder.path(), choices(root, &file)).is_err());
     assert!(Snapshot::local(root)? == before);

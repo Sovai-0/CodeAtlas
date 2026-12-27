@@ -802,12 +802,13 @@ mod tests {
     fn setup_writes_non_destructive_opencode_codex_claude_vscode_and_global_guides() {
         let _guard = ENV_LOCK.lock().unwrap();
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home");
-        let cfg_dir = temp.path().join("appcfg");
+        let base = crate::project_root(temp.path()).unwrap();
+        let home = base.join("home");
+        let cfg_dir = base.join("appcfg");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&cfg_dir).unwrap();
 
-        let fake_cli = temp.path().join(if cfg!(windows) {
+        let fake_cli = base.join(if cfg!(windows) {
             "codeatlas.exe"
         } else {
             "codeatlas"
@@ -897,7 +898,7 @@ mod tests {
             assert!(agents_md.contains("When `codeatlas` MCP tools are available"));
 
             // 4. Shared registry roundtrip
-            let sample_repo = temp.path().join("sample-repo");
+            let sample_repo = base.join("sample-repo");
             fs::create_dir_all(sample_repo.join(".codeatlas")).unwrap();
             fs::write(sample_repo.join(".codeatlas/index.db"), b"sqlite").unwrap();
             register_cli_indexed_project(&sample_repo);
