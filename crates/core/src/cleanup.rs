@@ -236,12 +236,6 @@ fn reserve(path: &Path) -> Result<File> {
         "Protected file {}",
         path.display()
     );
-    #[cfg(unix)]
-    ensure!(
-        FileExt::try_lock_exclusive(&file)?,
-        "Busy file {}",
-        path.display()
-    );
     Ok(file)
 }
 
@@ -292,7 +286,9 @@ fn remove(root: &Path, plan: &Preview) -> Result<()> {
     let dir = &plan.path;
     #[cfg(unix)]
     let db = if plan.files.iter().any(|n| n == "index.db") {
-        Some(exclusive_db(root).context("SQLite busy or unrecognized")?)
+        let target = regular(dir, "index.db")?.context("Database disappeared")?;
+        let connection = exclusive_db(root).context("SQLite busy or unrecognized")?;
+        Some((connection, target))
     } else {
         None
     };
@@ -317,6 +313,21 @@ fn remove(root: &Path, plan: &Preview) -> Result<()> {
         let expected = regular(dir, name)?.context("File disappeared")?;
         let handle = reserve(&path)?;
         ensure!(same_target(&expected, &handle.metadata()?)?, "File changed");
+        #[cfg(unix)]
+        {
+            // On macOS flock conflicts with our own SQLite byte-range lock.
+            // Keep BEGIN EXCLUSIVE alive through all moves and verify its inode.
+            if cfg!(target_os = "macos") && name == "index.db" {
+                let (_, target) = db.as_ref().context("Missing SQLite lock")?;
+                ensure!(same_target(target, &expected)?, "Database changed");
+            } else {
+                ensure!(
+                    FileExt::try_lock_exclusive(&handle)?,
+                    "Busy file {}",
+                    path.display()
+                );
+            }
+        }
         handles.push(handle);
     }
     ensure!(directory(root)? == *dir, "Data path changed");

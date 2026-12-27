@@ -426,6 +426,8 @@ def main():
     import cli_smoke
     import disconnect_smoke
 
+    # Match the CLI's canonical project paths even with Windows short names.
+    tempfile.tempdir = str(Path(tempfile.gettempdir()).resolve(strict=True))
     binary = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory() as profile:
         activity_smoke.check(binary, Path(profile))
