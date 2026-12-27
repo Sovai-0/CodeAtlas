@@ -235,7 +235,14 @@ def check(page):
         configured:true, config:{state:"recognized",revision:"start",via_path:true,resolved:"codeatlas"}
     })""")
     opener.click()
+    actions = button("Actions for first")
+    actions.click()
     expect(button("Check server")).to_be_disabled()
+    expect(button("Copy path")).to_be_visible()
+    expect(button("Copy configuration")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(actions).to_be_focused()
+    expect(button("Check server")).to_have_count(0)
     page.keyboard.press("Escape")
     page.get_by_text("Repositories", exact=True).click()
     page.get_by_text("Open graph", exact=True).click()
@@ -243,6 +250,7 @@ def check(page):
     connect = page.get_by_role("button", name="Connect MCP", exact=True)
     connect.click()
     row = dialog.locator(".mcp-row").first
+    actions.click()
     button("Disconnect").click()
     expect(dialog.locator(".integration-review")).to_contain_text("first · remove")
     button("Cancel").click()
@@ -250,6 +258,7 @@ def check(page):
     assert "mcp:first" not in page.evaluate("writes")
     for outcome, result in [("timeout", "Timeout"), ("failure", "CLI missing"), ("responding", "7 tools")]:
         page.evaluate("value => window.outcome = value", outcome)
+        actions.click()
         button("Check server").click()
         expect(row).to_contain_text(result)
         steps = dialog.get_by_label("First steps")
@@ -272,6 +281,7 @@ def check(page):
     button("Reload settings").click()
     expect(row).to_contain_text("Not checked")
     page.evaluate("window.outcome = 'wait'")
+    actions.click()
     button("Check server").click()
     expect(row).to_contain_text("Checking…")
     page.keyboard.press("Escape")

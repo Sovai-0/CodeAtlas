@@ -117,7 +117,10 @@ def check_folder_input(browser, url, bridge):
           window.paths = [];
           window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {{
             if (cmd === "recent_projects") return [];
-            if (cmd === "plugin:dialog|open") return null;
+            if (cmd === "plugin:dialog|open") {{
+              if (window.failPicker) throw new Error("No folder picker");
+              return null;
+            }}
             if (cmd === "watch_projects") {{
               paths.push(...args.roots);
               return {{limit:50, skipped:paths.length===1 ? [{{root:args.roots[0],reason:"Unavailable"}}] : []}};
@@ -130,7 +133,16 @@ def check_folder_input(browser, url, bridge):
         field = page.get_by_label("Project folder path")
         expect(page.locator(".empty")).to_contain_text(modifier + " + click")
         path = '"/demo/with spaces/"'
-        field.fill(path)
+        expect(field).to_have_count(0)
+        page.get_by_text("+ Add repositories…").click()
+        expect(field).to_have_count(0)
+        page.evaluate("""path => {
+          const data = new DataTransfer();
+          data.setData("text/plain", path);
+          window.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data}));
+        }""", path)
+        expect(field).to_have_value(path)
+        assert page.evaluate("paths") == []
         field.press("Enter")
         expect(page.locator(".notice")).to_contain_text("Unavailable")
         expect(field).to_have_value(path)
@@ -138,6 +150,9 @@ def check_folder_input(browser, url, bridge):
         page.get_by_text("+ Add repositories…").press("Space")
         expect(field).to_have_value(path)
         field.press("Enter")
-        expect(field).to_have_value("")
+        expect(field).to_have_count(0)
+        page.evaluate("window.failPicker = true")
+        page.get_by_text("+ Add repositories…").click()
+        expect(field).to_be_focused()
         assert page.evaluate("paths") == [path[1:-1]] * 2
         page.close()

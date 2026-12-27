@@ -23,6 +23,34 @@ function serverMessage(result: T.ServerCheck) {
   return `${tr("Responding")} · v${result.version} · ${result.count} ${tr("tools")} · ${result.ms} ${tr("ms")} · ${result.binary}${hint}`;
 }
 
+function ClientActions({ label, children }: { label: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const options = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (open) options.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
+  const close = () => {
+    setOpen(false);
+    toggle.current?.focus();
+  };
+  return <div className="client-actions" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }} onKeyDown={event => {
+    if (open && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  }}>
+    <button ref={toggle} aria-label={tr("Actions for") + " " + label} aria-expanded={open}
+      onClick={() => { toggle.current?.focus(); setOpen(!open); }}>•••</button>
+    {open && <div ref={options} className="client-options" onMouseDown={event => event.preventDefault()} onClick={event => {
+      if (event.target instanceof HTMLButtonElement && !event.target.disabled) close();
+    }}>{children}</div>}
+  </div>;
+}
+
 export function ConnectAgentsModal({ onClose, pending, root, indexed }: {
   indexed: boolean;
   root: string | null;
@@ -162,12 +190,12 @@ export function ConnectAgentsModal({ onClose, pending, root, indexed }: {
     refresh();
   }
 
-  async function copySnippet(client: T.AgentClientStatus) {
+  async function copyClient(client: T.AgentClientStatus, path = false) {
     try {
-      await navigator.clipboard.writeText(client.snippet);
-      setCopy({ message: tr("Copied ") + client.label + tr(" snippet"), failed: false });
+      await navigator.clipboard.writeText(path ? client.config_path : client.snippet);
+      setCopy({ message: path ? tr("Copied") + " · " + client.label : tr("Copied ") + client.label + tr(" snippet"), failed: false });
     } catch (error) {
-      setCopy({ message: tr("Could not copy snippet. ") + errMsg(error), failed: true });
+      setCopy({ message: tr("Copy failed") + " · " + errMsg(error), failed: true });
     }
   }
 
@@ -254,37 +282,37 @@ export function ConnectAgentsModal({ onClose, pending, root, indexed }: {
             </button>
           </div>
           <p className="muted mcp-details">
-            {root ? <>{tr("Check the bundled server in")} <code>{root}</code>. </> : tr("Open a project to check the server. ")}
-            This check does not confirm agent activity. Restart the client, start a new session
-            and ask “Use atlas_context to find the entry point in this project.”
+            {root ? <>{tr("Check the bundled server in")} <code>{root}</code>. </> : tr("Open a repository graph to check the server.") + " "}
+            {tr("To verify agent activity, restart the client and ask in a new chat: “Use atlas_context to find the entry point in this project.”")}
           </p>
           <div className="agent-list">
             {info.clients.map((c) => (
               <div className="agent-row mcp-row" key={c.id}>
                 <div className="agent-meta">
-                  <div className="recent-title">
+                  <div className="client-title">
                     <i className={`mini-dot ${c.configured ? "ok" : c.detected ? "busy" : "off"}`} />
                     <b>{c.label}</b>
                     <span className="tag">{c.format.toUpperCase()}</span>
                     <span className="muted">{c.detected ? tr("Detected") : tr("Not detected")}</span>
                   </div>
-                  <ProjectPath path={c.config_path} />
+                  <div className="client-path muted" title={c.config_path}>{c.config_path}</div>
                   <div className="mcp-details">
                     <div>{tr("Configuration ·")} {tr(configLabels[c.config?.state ?? "error"])}</div>
                     {c.config?.via_path && <div>{tr("Desktop PATH ·")} {c.config.resolved ?? tr("Not found")}{tr(". Agent PATH may differ.")}</div>}
                     <div role="status">{tr("Server ·")} {checking === c.id ? tr("Checking…") : checks[c.id] ?? tr("Not checked")}</div>
                   </div>
                 </div>
-                <div className="repo-card-btns">
-                  <button disabled={busy} onClick={() => void copySnippet(c)}>{tr("Copy")}</button>
-                  {!c.detected && <small>{tr("Copy for manual setup")}</small>}
-                  {c.detected && c.config?.state === "missing" && <button className="primary" disabled={busy}
+                <ClientActions label={c.label}>
+                  <button onClick={() => void copyClient(c, true)}>{tr("Copy path")}</button>
+                  <button onClick={() => void copyClient(c)}>{tr("Copy configuration")}</button>
+                  {c.detected && c.config?.state === "missing" && <button disabled={busy}
                     onClick={() => write([clientTask(c)])}>{tr("Connect")}</button>}
                   {c.detected && c.config?.state !== "missing" && <button disabled={busy}
                     onClick={() => write([{...clientTask(c),remove:true}])}>{c.configured ? tr("Disconnect") : tr("Compare")}</button>}
-                  {c.configured && <button className="primary" disabled={busy || !root}
+                  {c.configured && <button disabled={busy || !root}
                     onClick={() => void checkServer(c)}>{tr("Check server")}</button>}
-                </div>
+                  {c.configured && !root && <small>{tr("Open a repository graph to check the server.")}</small>}
+                </ClientActions>
               </div>
             ))}
           </div>

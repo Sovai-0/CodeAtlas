@@ -166,7 +166,8 @@ export function Repositories({ recent, batch, add, open, watch, update, cancel, 
       <span>{tr("Paused ·")} {recent.filter(paused).length}</span><span>{tr("Errors ·")} {recent.filter(needsAttention).length}</span>
     </p>
     <div className="repo-tools selection">
-      <button onClick={() => setSelection(new Set(shown.map(id)))}>{tr("All visible")} ({shown.length})</button>
+      {shown.length > 0 && shown.length < recent.length &&
+        <button onClick={() => setSelection(new Set(shown.map(id)))}>{tr("Filtered projects")} ({shown.length})</button>}
       <button onClick={() => setSelection(new Set(recent.map(id)))}>{tr("All projects")} ({recent.length})</button>
       {!!selected.length && <>
         <button onClick={() => setSelection(new Set())}>{tr("Clear selection")}</button>

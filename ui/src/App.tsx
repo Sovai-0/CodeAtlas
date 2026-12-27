@@ -61,6 +61,7 @@ export default function App() {
   const [inspectors, setInspectors] = useState<Partial<Record<Tab, Inspector>>>({});
   const { sel, relationship, source, error: sourceError } = inspectors[tab] ?? {};
   const [typedPath, setTypedPath] = useState("");
+  const [manualPath, setManualPath] = useState(false);
   const [focus, setFocus] = useState<{ id: string; kind: T.GraphKind } | null>(null);
   const [removingRoot, setRemovingRoot] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -104,12 +105,18 @@ export default function App() {
 
   const addWatchedRepos = async (explicitPaths?: string[]) => {
     try {
-      const paths = explicitPaths ?? (await api.pickRoots());
+      const paths = explicitPaths ?? await api.pickRoots().catch(error => {
+        setManualPath(true);
+        throw error;
+      });
       if (paths.length === 0) return;
       setError(null);
       const result = await api.watchProjects(paths);
       setSkipped(result);
-      if (explicitPaths && !result.skipped.length) setTypedPath("");
+      if (!result.skipped.length) {
+        setTypedPath("");
+        setManualPath(false);
+      }
       if (!explicitPaths || !result.skipped.length) setPage("Repositories");
       else if (page !== "Repositories") setError(result.skipped.map(row => message(row.reason)).join(" · "));
       refreshRecents();
@@ -232,16 +239,30 @@ export default function App() {
   const pct = status && status.total > 0 ? Math.min(100, (status.current / status.total) * 100) : 0;
   const busy = isBusyPhase(phase);
   const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
+  useEffect(() => {
+    if (root || showConnectModal || (page !== "Repositories" && !(page === "Overview" && !recent.length))) return;
+    function paste(event: ClipboardEvent) {
+      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable], dialog")) return;
+      const value = event.clipboardData?.getData("text/plain").trim();
+      if (!value || !/^["']?(?:[a-z]:[\\/]|\\\\|\/)/i.test(value) || /[\r\n]/.test(value)) return;
+      event.preventDefault();
+      setTypedPath(value);
+      setManualPath(true);
+    }
+    window.addEventListener("paste", paste);
+    return () => window.removeEventListener("paste", paste);
+  }, [root, showConnectModal, page, recent.length]);
   const path = typedPath.trim().replace(/^(["'])(.*)\1$/, "$2");
-  const pathForm = <form className="project-path" onSubmit={event => {
+  const pathForm = manualPath && <form className="project-path" onSubmit={event => {
     event.preventDefault();
     if (path) void addWatchedRepos([path]);
   }}>
-    <input aria-label={tr("Project folder path")} placeholder={tr("Or paste a repo path to watch") + " · " + modifier + "+V"}
+    <input autoFocus aria-label={tr("Project folder path")} placeholder={tr("Project folder path")}
       value={typedPath} onChange={event => setTypedPath(event.target.value)} />
     <button type="submit" disabled={!path} aria-label={tr("Add path")}>+</button>
+    <button type="button" onClick={() => { setTypedPath(""); setManualPath(false); }}>{tr("Cancel")}</button>
   </form>;
-  const multiHint = <p className="muted">{tr("Select multiple folders with")} {modifier} + {tr("click")}</p>;
+  const multiHint = <p className="muted">{tr("Select multiple folders with")} {modifier} + {tr("click")} · {tr("Paste a folder path")} {modifier}+V</p>;
 
   return (
     <div className="app">
@@ -341,7 +362,7 @@ export default function App() {
               <Connections key={String(showConnectModal)} connect={() => setShowConnectModal(true)} />
               <Activity compact diagnose={() => navigate("Activity")} />
             </> : (
-              <>{multiHint}<details><summary>{tr("Add path")}</summary>{pathForm}</details>
+              <>{multiHint}{pathForm}
               <Repositories recent={recent} batch={batch} open={open} add={() => void addWatchedRepos()}
                 update={triggerRepoIndex} watch={toggleRepoWatch} actions={actions}
                 cancel={target => void api.cancelIndex(target).then(refreshRecents).catch(fail)} /></>
@@ -578,7 +599,8 @@ function MetricsTab({ onError }: { onError: (e: unknown) => void }) {
         <div><small>{tr("Semantic ONNX vectors")}</small><strong>{m.semantic_enabled ? count(m.symbol_vectors) : tr("Disabled")}</strong></div>
         <div><small>{tr("Project memory items")}</small><strong>{count(m.memory_entries)}</strong></div>
       </div>
-      <h4>{tr("Retrieval · L2 context")}</h4>
+      <h4>{tr("Token savings · L2 context")}</h4>
+      <p className="muted">{tr("Compares CodeAtlas with baseline search on the same tasks. This is not total session usage.")}</p>
       {report && sum && Array.isArray(report.cases) ? <>
         <p className="muted">benchmark.json · CodeAtlas {report.version ?? tr("unknown version")} · {report.generated_at ? date(report.generated_at) : tr("date unavailable")} ·
           {" "}{tr("revision")} {report.revision ?? "—"} · {report.cases.length} {tr("tasks · set")} {report.case_set?.slice(0, 12) ?? "unknown"} {tr("· budget")} {count(report.max_tokens)} · {report.tokenizer}</p>
@@ -595,8 +617,9 @@ function MetricsTab({ onError }: { onError: (e: unknown) => void }) {
               <td>{a.path_hits}/{n} · {a.focus_or_read_hits == null ? "—" : a.focus_or_read_hits + "/" + n} · {b.path_hits}/{n}</td>
               <td>{count(a.estimated_context_tokens)} / {count(b.estimated_context_tokens)}</td><td>{count(a.read_bpe_tokens)}</td>
               <td>{delta(b.estimated_context_tokens, a.estimated_context_tokens)}</td></tr>)}</tbody></table>
-      </> : <p>{tr("No retrieval data. Save a JSON array such as")} <code>{'[{"query":"entry point","expected_paths":["src/main.rs"]}]'}</code> in cases.json,
-        or choose an existing file with <code>codeatlas benchmark --cases cases.json --max-tokens 1500</code> {tr("in this project. Reopen Metrics after running.")}</p>}
+      </> : <p>{tr("No retrieval data. Save your test queries in cases.json, for example")}
+        {" "}<code>{'[{"query":"entry point","expected_paths":["src/main.rs"]}]'}</code>.
+        {" "}{tr("Run")} <code>codeatlas benchmark --cases cases.json --max-tokens 1500</code> {tr("in this project. Reopen Metrics after running.")}</p>}
       <h4>{tr("Codex sessions · actual usage")}</h4>
       {live?.format === "paired-v1" && Array.isArray(live.runs) ? <>
         <p className="muted">agent_benchmark.json · {live.model} · {live.client} · {live.codeatlas} · {date(live.generated_at)} · {live.revision.slice(0, 10)} ·
