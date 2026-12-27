@@ -95,6 +95,8 @@ def mcp(binary, root):
                 1,
             )
             assert hello["serverInfo"]["name"] == "codeatlas"
+            manifest = Path(__file__).resolve().parents[1] / "server.json"
+            assert hello["serverInfo"]["version"] == json.loads(manifest.read_text(encoding="utf8"))["version"]
             send("notifications/initialized")
 
             listed = {tool["name"] for tool in send("tools/list", {}, 2)["tools"]}

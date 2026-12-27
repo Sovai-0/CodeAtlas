@@ -4,27 +4,27 @@ English · [Русский](README.ru.md)
 
 CodeAtlas helps your coding agent find the lines that answer a question. Indexing, search and the embedding model run locally without an API key. Your agent may send retrieved context to its provider.
 
-**[Download CodeAtlas Desktop](https://github.com/Sovai-0/CodeAtlas/releases/tag/v0.5.0)**
+**[Download the latest stable release](https://github.com/Sovai-0/CodeAtlas/releases/latest)** · [What changed in 0.6.0](CHANGELOG.md#en)
 
 “When is shipping free?” → `shipping.py:1–4` → the agent reads the condition and verifies that an order of 50 or more returns 0.
 
-![Desktop Context in the main build with the ParcelDemo sample](docs/first-context.png)
+![Desktop Context with the ParcelDemo sample](docs/first-context.png)
 
-## Install · v0.5.0
+## Installation and upgrade to 0.6.0
 
-Start with Desktop for a guided setup. For terminal use or an editor with its own MCP client, the CLI archive is enough. Sizes are approximate.
+This guide covers **0.6.0**. Check the version on the release page before installing. Choose Desktop for the graph and guided setup, or the portable CLI for terminal use.
 
 | Platform | Desktop | Portable CLI |
 |---|---|---|
-| Windows x64 | [EXE · 105 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_x64-setup.exe) | [ZIP · 103 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-windows-x64.zip) |
-| macOS Apple Silicon (arm64) | [DMG · 125 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_aarch64.dmg) | [tar.gz · 104 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-macos-arm64.tar.gz) |
-| Linux x64 (Debian / Ubuntu) | [DEB · 128 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/CodeAtlas_0.5.0_amd64.deb) | [tar.gz · 106 MB](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/codeatlas-linux-x64.tar.gz) |
+| Windows x64 | [EXE](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [ZIP](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-windows-x64.zip) |
+| macOS Apple Silicon (arm64) | [DMG](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-macos-arm64.tar.gz) |
+| Linux x64 (Debian / Ubuntu) | [DEB](https://github.com/Sovai-0/CodeAtlas/releases/latest) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-linux-x64.tar.gz) |
 
-Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/download/v0.5.0/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
+Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
 
-Ask questions in multiple languages, including English and Russian. The published Desktop uses English. In main, Desktop starts in Russian on Russian systems and English otherwise. Change it in **Settings → Language / Язык**. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
+Ask questions in multiple languages, including English and Russian. Desktop starts in Russian on Russian systems and English otherwise. Change it in **Settings → Language / Язык**. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
 
-**Desktop on main.** Closing the window keeps enabled watchers running. Reopen from the tray or launch CodeAtlas again. Use **Quit** to stop watchers and exit. The first tray hint can be dismissed permanently.
+**Desktop.** Closing the window keeps enabled watchers running. Reopen from the tray or launch CodeAtlas again. Use **Quit** to stop watchers and exit. The first tray hint can be dismissed permanently.
 
 To add several folders, hold Ctrl (Cmd on macOS) while selecting them and use the folder confirmation button. In the Windows 11 picker, pressing Enter on a multi-selection sometimes reported an invalid folder name. Confirming with the button worked. For keyboard access to a graph, use **Graph search**, **Select node** and **Select relationship**.
 
@@ -43,21 +43,23 @@ To add several folders, hold Ctrl (Cmd on macOS) while selecting them and use th
 
 </details>
 
-> The packages above are the published v0.5.0. This page also covers newer source builds from main that still display 0.5.0. In the published Desktop, **uncheck “Delete .codeatlas folder in repo” before removing a project** to keep its memory. Back up existing notes first. Try a disposable project before connecting a private repository.
+> **Upgrading from 0.5.0?** Quit Desktop, stop MCP servers and copy `.codeatlas/memory/` outside the project. In the old Desktop, uncheck **Delete .codeatlas folder in repo** before removing a project. Update Desktop and the CLI together, check the executable path in your client and restart it.
 
 ## Desktop
 
-1. In main, go to **Repositories**. Open **+ Select repositories…** or **+ Add repositories…** and select a project root. Wait for the index. Use **Open graph → Context**, enter a function name and choose **Build**. Open a result and check the file and lines. If indexing fails, check the folder and write access, then retry.
-2. Open **Agents** in main or **Connect MCP** in the downloaded project view. Choose your client and select **Connect** to write its MCP entry. In main, review the path and edits, then choose **Apply selected**. Adding the CLI to PATH and installing agent instructions are separate, optional changes. The downloaded version can write immediately.
+1. Choose **Repositories → + Add repositories…** and select the project root. Wait for indexing, then choose **Open graph → Context**. Enter a function name, select **Build** and check the suggested lines against the source.
+2. Open **Agents**, choose your client and select **Connect**. Review the path and edits, then choose **Apply selected**. Adding the CLI to PATH and installing agent instructions are optional.
 3. Restart the client, open the indexed folder and start a new chat. Ask “Call `atlas_context` for shipping_fee, read the suggested lines and show which file and condition determine the fee.” Substitute a name from your project. Verify the tool call in the client and compare the answer with the source.
 
-In main, **First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **Activity → Enable logging** before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
+**First steps** tracks the index, the latest **Check server** response and a recorded agent call separately. **Skip** hides the guide. **Show first steps** brings it back. A configured entry or a successful server probe does not establish agent use. Logging is off by default. To see calls, enable **Activity → Enable logging** before testing. Only successful calls from recognized clients for this project count here. The local log stores metadata, excluding query text and code. Disable logging or clear history separately.
 
-### Managing repositories in main
+### Managing repositories
 
 Desktop keeps up to 50 projects. Adding folders beyond that limit shows the skipped paths and keeps existing entries. Search by name or full path. Pin projects or group them by parent folder. The last revision shows files added, modified and removed at indexing time. Database size refers to `index.db`.
 
 **All visible** replaces the selection with filtered results. **All projects** includes hidden rows. Check the count before pausing, resuming or updating. **Update all** always covers the whole list. A manual update preserves a pause. The checkbox stores your preference and the badge shows the current state. Use **Retry watcher** after a startup failure or **Project actions → Remove from list** for an unavailable folder.
+
+**Graph.** Select a node to explore callers, tests and potential impact. Enter two targets to search the index in either direction up to six hops. Back restores selection and camera position. Named views store filters and a center node. PNG exports can reveal private names, so review them before sharing.
 
 ## Portable CLI
 
@@ -81,22 +83,22 @@ Review the preview and repeat setup without `--dry-run` only to apply it. Then f
 
 ## Check the connection
 
-- Expect a file and line range from `codeatlas context shipping_fee --format acf`. In main, run `codeatlas status`, `codeatlas doctor` and, after configuring Codex, `codeatlas setup --verify --client codex`. Look for a responding server and seven tools in an indexed project. In the release, use the client's MCP tool list. `codeatlas serve` waits for MCP on standard input.
+- Expect a file and line range from `codeatlas context shipping_fee --format acf`. Run `codeatlas status`, `codeatlas doctor` and, after configuring Codex, `codeatlas setup --verify --client codex`. Look for a responding server and seven tools in an indexed project. `codeatlas serve` waits for MCP on standard input.
 - A server can respond with zero tools in Codex when it cannot locate an indexed workspace. Check the executable, enabled client entry and working folder. After indexing, reconnect or restart and open a fresh chat.
-- From a subfolder, specify the root with `codeatlas --project .. context shipping_fee --format acf` if it is one level up. To pin a server, use `codeatlas --project "/absolute/project" serve`. With multiple roots, pass the absolute `project` path on each tool call. A unique repository name also works in main.
+- From a subfolder, specify the root with `codeatlas --project .. context shipping_fee --format acf` if it is one level up. To pin a server, use `codeatlas --project "/absolute/project" serve`. With multiple roots, pass the absolute `project` path on each tool call. A unique repository name also works.
 
 ## Your data and removal
 
 Indexing creates `.codeatlas/` in the selected root. Before staging changes, inspect `git status --short` and `git ls-files -- .codeatlas`. Never assume older notes are private. Keep a separate copy of `.codeatlas/memory/` with all writers stopped. Rebuilding the index cannot recover notes.
 
-In main, new Git projects use a local exclude rule. **Project memory → Memory mode…** offers Personal, Shared and Disabled. Sharing includes whole selected files and future writes. Switching back does not remove tracked history. Use **Export memory** outside the repository, then **Import memory** to preview conflicts and restore. The backup is unencrypted.
+New Git projects use a local exclude rule. **Project memory → Memory mode…** offers Personal, Shared and Disabled. Sharing includes whole selected files and future writes. Switching back does not remove tracked history. Use **Export memory** outside the repository, then **Import memory** to preview conflicts and restore. The backup is unencrypted.
 
-In main, use **Disconnect** or preview `codeatlas disconnect --client codex --dry-run` and apply with `--apply TOKEN` using the preview token. Review optional PATH and instruction changes separately. For the release or a manually edited entry, back up the client configuration and remove only the CodeAtlas entry. Restart the client and verify its tools disappeared. **Project actions → Remove from list** in main keeps data. For explicit cleanup open the project, expand **Project tools** on narrow screens, then use **Project actions → Manage project data…**. Run `codeatlas uninstall --dry-run` in main for an inventory. Quit Desktop and stop MCP before uninstalling or deleting the portable directory. Project data, backups, logs and client settings can remain.
+Use **Disconnect** or preview `codeatlas disconnect --client codex --dry-run` and apply with `--apply TOKEN` using the preview token. Review optional PATH and instruction changes separately. For a manually edited entry, back up the client configuration and remove only the CodeAtlas entry. Restart the client and verify its tools disappeared. **Project actions → Remove from list** keeps data. For explicit cleanup open the project, expand **Project tools** on narrow screens, then use **Project actions → Manage project data…**. Run `codeatlas uninstall --dry-run` for an inventory. Quit Desktop and stop MCP before uninstalling or deleting the portable directory. Project data, backups, logs and client settings can remain.
 
-In main, the project sidebar offers **Stable symbol vectors**. Switching modes triggers a one-time vector refresh. Default batching is retained for existing projects. Individual processing reduces sensitivity to batch composition and can change ranking, indexing time and token use.
+The project sidebar offers **Stable symbol vectors**. Switching modes triggers a one-time vector refresh. Default batching is retained for existing projects. Individual processing reduces sensitivity to batch composition and can change ranking, indexing time and token use.
 
 <details>
-<summary>Local data, Git rules and recovery (main)</summary>
+<summary>Local data, Git rules and recovery</summary>
 
 ### Project memory and Git
 

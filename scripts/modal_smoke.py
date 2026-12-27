@@ -85,7 +85,7 @@ window.__TAURI_INTERNALS__ = {
       if (window.outcome === "wait") return new Promise(resolve => {
         window.finishCheck = () => resolve({state:"responding",version:"obsolete",count:7});
       });
-      return {state:window.outcome, version:"0.5.0", count:7, binary:"codeatlas", ms:42};
+      return {state:window.outcome, version:"0.6.0", count:7, binary:"codeatlas", ms:42};
     }
     if (cmd === "agent_setup_status") {
       const action = reads.shift();
@@ -384,7 +384,7 @@ def check(page):
                                 (1000,1200,"Extra spent · 200"), (0,1200,"(N/A)")]:
         page.locator(".tabs").get_by_text("changes", exact=True).click()
         page.evaluate("""([base,actual]) => {
-          window.sample = { max_tokens: 1500, cases: [], version:"0.5.0", generated_at:10,
+          window.sample = { max_tokens: 1500, cases: [], version:"0.6.0", generated_at:10,
             summary:{total_atlas_bpe_tokens:actual,total_rg_bpe_tokens:base} };
           window.live = { format:"paired-v1", generated_at:10, revision:"sample", suite:"example",
             runs:[{task:"sample task", arm:"control", input_tokens:0, success:false}] };

@@ -33,6 +33,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check component versions and release tag
+        run: python scripts/check_versions.py
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -97,7 +99,7 @@ jobs:
               Path("models/multilingual-e5-small-int8"),
               stage / "models" / "multilingual-e5-small-int8",
           )
-          for doc in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "README.md", "README.ru.md"):
+          for doc in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "README.md", "README.ru.md", "CHANGELOG.md"):
               if Path(doc).is_file():
                   shutil.copy2(doc, stage / doc)
 
@@ -149,7 +151,9 @@ jobs:
             ### Start with Desktop
             Choose the Windows x64 EXE, macOS arm64 DMG or Linux x64 DEB. ZIP and tar.gz contain the portable CLI.
             Compare the download with `SHA256SUMS.txt` before opening it. Keep OS protections enabled.
-            Add a repository, wait for indexing and open **Connect MCP**. Restart your client and ask it to call `atlas_context` for a known symbol.
+            [What's new and how to upgrade · Изменения и обновление](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
+
+            Add a repository, wait for indexing and open **Agents**. Review the changes before applying them. Restart your client and ask it to call `atlas_context` for a known symbol.
             [English guide](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md) · [Русский](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.ru.md)
       - name: Verify published desktop and portable links
         env:

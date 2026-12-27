@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TOOLS_050: [&str; 7] = [
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const EXPECTED_TOOLS: [&str; 7] = [
     "atlas_context",
     "atlas_inspect",
     "atlas_search",
@@ -82,13 +83,13 @@ fn check_server(root: &Path, client: &str, revision: &str) -> Result<Value> {
 
 fn validate(version: &str, tools: &[String], allow_empty: bool) -> Result<()> {
     ensure!(
-        version == "0.5.0",
-        "Unsupported CodeAtlas version {version}"
+        version == SERVER_VERSION,
+        "Expected CodeAtlas {SERVER_VERSION}, got {version}. Update Desktop and CLI together."
     );
     ensure!(
         (allow_empty && tools.is_empty())
-            || (tools.len() == TOOLS_050.len()
-                && TOOLS_050
+            || (tools.len() == EXPECTED_TOOLS.len()
+                && EXPECTED_TOOLS
                     .iter()
                     .all(|name| tools.iter().any(|tool| tool == name))),
         "Unexpected tools for CodeAtlas {version} ({} returned)",
@@ -196,12 +197,13 @@ mod tests {
 
     #[test]
     fn tool_contract() {
-        let mut tools = TOOLS_050.map(String::from);
-        assert!(validate("0.5.0", &tools, false).is_ok());
+        let mut tools = EXPECTED_TOOLS.map(String::from);
+        assert!(validate(SERVER_VERSION, &tools, false).is_ok());
+        assert!(validate("0.5.0", &tools, false).is_err());
         tools[0] = tools[1].clone();
-        assert!(validate("0.5.0", &tools, true).is_err());
-        assert!(validate("0.5.0", &[], true).is_ok());
-        assert!(validate("0.5.0", &[], false).is_err());
+        assert!(validate(SERVER_VERSION, &tools, true).is_err());
+        assert!(validate(SERVER_VERSION, &[], true).is_ok());
+        assert!(validate(SERVER_VERSION, &[], false).is_err());
         assert!(validate("unknown", &[], true).is_err());
         assert!(response(&mut &b"log\n"[..], 1).is_err());
     }

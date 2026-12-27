@@ -13,6 +13,7 @@ CodeAtlas is designed from the ground up to operate **locally and offline**:
 
 | Version | Supported |
 | --- | --- |
+| `0.6.x` | Yes |
 | `0.5.x` | Yes |
 | `< 0.5.0` | Upgrade to `0.5.0+` |
 
