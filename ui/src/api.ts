@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type * as T from "./types";
 
 export const api = {
+  trayLanguage: (russian: boolean) => invoke<void>("tray_language", { russian }),
   activity: (action: "read" | "enable" | "disable" | "clear") =>
     invoke<{enabled: boolean; events: T.ActivityEvent[]}>("local_activity", { action }),
   recentProjects: () => invoke<T.RecentProject[]>("recent_projects"),

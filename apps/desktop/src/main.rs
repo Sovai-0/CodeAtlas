@@ -738,6 +738,8 @@ fn remove_from_list(workspace: &Workspace, root: &str, delete_index: bool) -> Ap
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedWindowState {
+    #[serde(default)]
+    skip_tray_hint: bool,
     width: u32,
     height: u32,
     x: i32,
@@ -751,6 +753,7 @@ struct SavedWindowState {
 impl Default for SavedWindowState {
     fn default() -> Self {
         Self {
+            skip_tray_hint: false,
             width: 1320,
             height: 850,
             x: 0,
@@ -762,6 +765,7 @@ impl Default for SavedWindowState {
 }
 
 struct WindowTracker {
+    tray_language: Mutex<Option<bool>>,
     path: PathBuf,
     state: Mutex<SavedWindowState>,
 }
@@ -775,6 +779,7 @@ impl WindowTracker {
         Self {
             path,
             state: Mutex::new(state),
+            tray_language: Mutex::new(None),
         }
     }
 
@@ -838,23 +843,17 @@ impl WindowTracker {
 
     fn restore(&self, win: &WebviewWindow) {
         let s = self.state.lock().unwrap().clone();
-        if s.width >= 600 && s.height >= 450 {
-            let _ = win.set_size(Size::Physical(PhysicalSize::new(s.width, s.height)));
-        }
-        let pos_on_monitor = s.has_position
-            && win.available_monitors().ok().is_some_and(|monitors| {
-                monitors.iter().any(|m| {
-                    let mp = m.position();
-                    let ms = m.size();
-                    let right = mp.x + (ms.width as i32);
-                    let bottom = mp.y + (ms.height as i32);
-                    let anchor_x = s.x.saturating_add(120);
-                    let anchor_y = s.y.saturating_add(60);
-                    anchor_x >= mp.x && anchor_x < right && anchor_y >= mp.y && anchor_y < bottom
-                })
-            });
-        if pos_on_monitor {
-            let _ = win.set_position(Position::Physical(PhysicalPosition::new(s.x, s.y)));
+        let monitors = win.available_monitors().unwrap_or_default();
+        let target = monitors.into_iter().find(|m| {
+            let area = m.work_area();
+            s.has_position && native::on_screen(&s, area.position, area.size)
+        });
+        let saved_monitor = target.is_some();
+        if let Some(monitor) = target.or_else(|| win.primary_monitor().ok().flatten()) {
+            let area = monitor.work_area();
+            let (size, position) = native::placement(&s, saved_monitor, area.position, area.size);
+            let _ = win.set_size(Size::Physical(size));
+            let _ = win.set_position(Position::Physical(position));
         } else {
             let _ = win.center();
         }
@@ -1407,6 +1406,9 @@ async fn project_metrics(workspace: State<'_, Workspace>) -> AppResult<Value> {
 fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
+        if !window.is_visible().unwrap_or(true) {
+            app.state::<WindowTracker>().restore(&window);
+        }
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -1491,9 +1493,8 @@ fn main() {
                         tracker.flush();
                     }
                     WindowEvent::CloseRequested { api, .. } => {
-                        tracker.capture_window(window);
-                        tracker.flush();
                         api.prevent_close();
+                        tracker.prepare_tray(window);
                         let _ = window.hide();
                     }
                     _ => {}
@@ -1532,6 +1533,7 @@ fn main() {
             project_graph::graph_path,
             project_graph::open_graph_location,
             project_graph::save_graph_png,
+            native::tray_language,
             project_search,
             project_source,
             project_context,
@@ -1542,6 +1544,7 @@ fn main() {
         .expect("CodeAtlas desktop failed");
 }
 
+mod native;
 mod project_graph;
 
 #[cfg(test)]

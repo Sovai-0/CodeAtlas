@@ -24,6 +24,7 @@ window.reads = [];
 window.writes = [];
 window.__TAURI_INTERNALS__ = {
   invoke: async (cmd, args) => {
+    if (cmd === "tray_language") return;
     if (cmd === "local_activity") {
       const state = window.logState ??= {enabled:false, events:[]};
       if (args.action === "enable") state.enabled = true;

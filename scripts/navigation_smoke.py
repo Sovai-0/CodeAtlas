@@ -7,6 +7,7 @@ import tabs_smoke
 
 
 def check(browser, url, bridge):
+    check_folder_input(browser, url, bridge)
     copies = []
     output = os.environ.get("CODEATLAS_UI_SHOTS")
     for ru in (False, True):
@@ -105,3 +106,38 @@ def check_width(page):
       'html, body, .app, .side, .main, .home, .tabs, .query-pane, .repo-card, .confirm-box, dialog, .modal-body'
     )].filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.className || e.tagName)""")
     assert not overflow, (page.viewport_size, overflow)
+
+
+def check_folder_input(browser, url, bridge):
+    for platform, modifier in [("Win32", "Ctrl"), ("MacIntel", "Cmd"), ("Linux x86_64", "Ctrl")]:
+        page = browser.new_page(locale="en-US")
+        page.add_init_script(bridge + f"""
+          Object.defineProperty(navigator, "platform", {{value:{platform!r}}});
+          const base = window.__TAURI_INTERNALS__.invoke;
+          window.paths = [];
+          window.__TAURI_INTERNALS__.invoke = async (cmd,args) => {{
+            if (cmd === "recent_projects") return [];
+            if (cmd === "plugin:dialog|open") return null;
+            if (cmd === "watch_projects") {{
+              paths.push(...args.roots);
+              return {{limit:50, skipped:paths.length===1 ? [{{root:args.roots[0],reason:"Unavailable"}}] : []}};
+            }}
+            return base(cmd,args);
+          }};
+        """)
+        page.goto(url)
+        page.locator(".sections").get_by_text("Repositories").press("Enter")
+        field = page.get_by_label("Project folder path")
+        expect(page.locator(".empty")).to_contain_text(modifier + " + click")
+        path = '"/demo/with spaces/"'
+        field.fill(path)
+        field.press("Enter")
+        expect(page.locator(".notice")).to_contain_text("Unavailable")
+        expect(field).to_have_value(path)
+        expect(field).to_be_focused()
+        page.get_by_text("+ Add repositories…").press("Space")
+        expect(field).to_have_value(path)
+        field.press("Enter")
+        expect(field).to_have_value("")
+        assert page.evaluate("paths") == [path[1:-1]] * 2
+        page.close()

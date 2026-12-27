@@ -70,6 +70,9 @@ def check(browser, url, bridge):
         assert graph.evaluate("el => el._cyreg.cy.edges().length") == max(0, n-1)
 
     loaded(3)
+    tab.get_by_label("Select relationship").select_option("0")
+    expect(page.locator(".detail")).to_contain_text("function-1 → entry-0")
+    expect(page.locator(".detail")).to_contain_text("fixture")
     page.locator(".tabs").get_by_text("search", exact=True).click()
     field = page.get_by_label("Search query")
     field.fill("entry")

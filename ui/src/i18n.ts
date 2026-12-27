@@ -1,5 +1,8 @@
 // English source strings are the fallback catalog. Only UI labels go through tr().
 const ru: Record<string, string> = {
+  "Select multiple folders with": "Для выбора нескольких папок используй",
+  "click": "щелчок",
+  "Select relationship": "Выбрать связь",
   "Focus in graph": "Открыть узел в графе",
   "Reset graph": "Сбросить граф",
   "Who calls this?": "Кто вызывает?",

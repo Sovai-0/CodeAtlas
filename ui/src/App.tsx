@@ -73,6 +73,10 @@ export default function App() {
   const fail = useCallback((e: unknown) => setError(errMsg(e)), []);
 
   useEffect(() => {
+    void api.trayLanguage(language === "ru").catch(fail);
+  }, [language, fail]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", theme);
   }, [theme]);
@@ -103,8 +107,11 @@ export default function App() {
       const paths = explicitPaths ?? (await api.pickRoots());
       if (paths.length === 0) return;
       setError(null);
-      setSkipped(await api.watchProjects(paths));
-      setPage("Repositories"); setTypedPath("");
+      const result = await api.watchProjects(paths);
+      setSkipped(result);
+      if (explicitPaths && !result.skipped.length) setTypedPath("");
+      if (!explicitPaths || !result.skipped.length) setPage("Repositories");
+      else if (page !== "Repositories") setError(result.skipped.map(row => message(row.reason)).join(" · "));
       refreshRecents();
     } catch (e) { fail(e); }
   };
@@ -224,6 +231,17 @@ export default function App() {
 
   const pct = status && status.total > 0 ? Math.min(100, (status.current / status.total) * 100) : 0;
   const busy = isBusyPhase(phase);
+  const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
+  const path = typedPath.trim().replace(/^(["'])(.*)\1$/, "$2");
+  const pathForm = <form className="project-path" onSubmit={event => {
+    event.preventDefault();
+    if (path) void addWatchedRepos([path]);
+  }}>
+    <input aria-label={tr("Project folder path")} placeholder={tr("Or paste a repo path to watch") + " · " + modifier + "+V"}
+      value={typedPath} onChange={event => setTypedPath(event.target.value)} />
+    <button type="submit" disabled={!path} aria-label={tr("Add path")}>+</button>
+  </form>;
+  const multiHint = <p className="muted">{tr("Select multiple folders with")} {modifier} + {tr("click")}</p>;
 
   return (
     <div className="app">
@@ -304,14 +322,8 @@ export default function App() {
                 <h2>{tr("Find the code behind a question")}</h2>
                 <p>{tr("Choose a folder to build a local index. Open its graph, then use Agents to check the server.")}</p>
                 <button className="primary" onClick={() => void addWatchedRepos()}>{tr("+ Add repositories…")}</button>
-                <form className="project-path" onSubmit={event => {
-                  event.preventDefault();
-                  if (typedPath.trim()) void addWatchedRepos([typedPath.trim()]);
-                }}>
-                  <input aria-label={tr("Project folder path")} placeholder={tr("Or paste a repo path to watch")} value={typedPath}
-                    onChange={event => setTypedPath(event.target.value)} />
-                  <button type="submit" disabled={!typedPath.trim()} aria-label={tr("Add path")}>+</button>
-                </form>
+                {multiHint}
+                {pathForm}
               </div>
             ) : page === "Overview" ? <>
               {errors.map(r => <div key={r.root} className="error summary-line">
@@ -329,9 +341,10 @@ export default function App() {
               <Connections key={String(showConnectModal)} connect={() => setShowConnectModal(true)} />
               <Activity compact diagnose={() => navigate("Activity")} />
             </> : (
+              <>{multiHint}<details><summary>{tr("Add path")}</summary>{pathForm}</details>
               <Repositories recent={recent} batch={batch} open={open} add={() => void addWatchedRepos()}
                 update={triggerRepoIndex} watch={toggleRepoWatch} actions={actions}
-                cancel={target => void api.cancelIndex(target).then(refreshRecents).catch(fail)} />
+                cancel={target => void api.cancelIndex(target).then(refreshRecents).catch(fail)} /></>
           )}
           </div>
         ) : (
@@ -521,7 +534,7 @@ function ChangesTab({ onError }: { onError: (e: unknown) => void }) {
   if (!rows) return <p className="muted pad">{tr("Loading…")}</p>;
   if (!rows.length) return <p className="muted pad">{tr("No recorded changes.")}</p>;
   return (
-    <div className="scroll"><table className="tbl"><thead><tr><th>{tr("Revision")}</th><th>{tr("Indexed")}</th><th>{tr("Added")}</th><th>{tr("Modified")}</th><th>{tr("Removed")}</th></tr></thead>
+    <div className="scroll" tabIndex={0} role="region" aria-label={tr("changes")}><table className="tbl"><thead><tr><th>{tr("Revision")}</th><th>{tr("Indexed")}</th><th>{tr("Added")}</th><th>{tr("Modified")}</th><th>{tr("Removed")}</th></tr></thead>
       <tbody>{rows.map((r) => <tr key={r.revision}><td><details>
         <summary>{r.revision}</summary>
         {Object.entries(r.paths).map(([action, paths]) => <div key={action}><b>{action}</b><ul>{paths.map((path) => <li key={path}>{path}</li>)}</ul></div>)}
@@ -558,7 +571,7 @@ function MetricsTab({ onError }: { onError: (e: unknown) => void }) {
     </span>;
   };
   return (
-    <div className="scroll pad">
+    <div className="scroll pad" tabIndex={0} role="region" aria-label={tr("metrics")}>
       <div className="metric-grid">
         <div><small>{tr("Full source estimate · bytes / 4")}</small><strong>{count(m.estimated_full_source_tokens)}</strong></div>
         <div><small>{tr("Last index duration")}</small><strong>{m.latest ? count(m.latest.duration_ms) + " ms" : tr("No data")}</strong></div>

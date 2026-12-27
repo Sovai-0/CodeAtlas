@@ -24,6 +24,10 @@ Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github
 
 Ask questions in multiple languages, including English and Russian. The published Desktop uses English. In main, Desktop starts in Russian on Russian systems and English otherwise. Change it in **Settings → Language / Язык**. Source analysis includes Python, Rust, JS/TS, Go, Java, Kotlin, C# and C++. Framework coverage varies. Verify dynamic dispatch against source.
 
+**Desktop on main.** Closing the window keeps enabled watchers running. Reopen from the tray or launch CodeAtlas again. Use **Quit** to stop watchers and exit. The first tray hint can be dismissed permanently.
+
+To add several folders, hold Ctrl (Cmd on macOS) while selecting them and use the folder confirmation button. In the Windows 11 picker, pressing Enter on a multi-selection sometimes reported an invalid folder name. Confirming with the button worked. For keyboard access to a graph, use **Graph search**, **Select node** and **Select relationship**.
+
 <details>
 <summary>Source languages and analysis limits</summary>
 

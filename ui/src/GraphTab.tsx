@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errMsg } from "./api";
 import { tr } from "./i18n";
 import { validNumber } from "./QueryPane";
@@ -60,6 +60,14 @@ function readViews(key: string): Saved[] {
     return Array.isArray(list) ? list.filter(v => typeof v?.name === "string" && kinds.includes(v.req?.kind)) : [];
   } catch { return []; }
 }
+
+// Avoid rebuilding up to 3,000 options on every status poll or search keystroke.
+const RelationshipOptions = memo(function RelationshipOptions({ graph }: { graph: T.GraphData }) {
+  const names = new Map(graph.nodes.map(n => [n.id, n.name]));
+  return <>{graph.edges.map((edge, i) => <option key={i} value={i}>
+    {names.get(edge.source)} → {names.get(edge.target)} · {edge.kind} · {edge.evidence.path}:{edge.evidence.start_line}
+  </option>)}</>;
+});
 
 interface Props {
   root: string; visible: boolean; overview: T.Overview | null; dark: boolean; selected?: string;
@@ -255,6 +263,13 @@ export function GraphTab(props: Props) {
       }}>
         <option value="" disabled>{tr("Select node")}</option>
         {graph?.nodes.map(n => <option key={n.id} value={n.id}>{n.name} · {n.span.path}:{n.span.start_line}</option>)}
+      </select>
+      <select aria-label={tr("Select relationship")} value="" disabled={!graph?.edges.length} onChange={e => {
+        const edge = graph?.edges[Number(e.target.value)];
+        if (edge) onEdge(edge);
+      }}>
+        <option value="" disabled>{tr("Select relationship")} ({graph?.edges.length ?? 0})</option>
+        {graph && <RelationshipOptions graph={graph} />}
       </select>
       <button disabled={!ready} aria-label={tr("Zoom out")} onClick={() => controls.current?.zoom(.8)}>−</button>
       <button disabled={!ready} aria-label={tr("Zoom in")} onClick={() => controls.current?.zoom(1.25)}>+</button>

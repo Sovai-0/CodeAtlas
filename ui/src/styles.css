@@ -18,7 +18,8 @@ button:disabled { cursor: default; opacity: .55; }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.ghost { background: none; border-color: transparent; color: var(--muted); }
 button.wide { width: 100%; padding: 9px; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.hit:focus-visible, .scroll:focus-visible { outline-offset: -3px; }
 input, select { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 input[type="number"] { width: 70px; }
 h2, h3, h4 { margin: 0 0 6px; } h4 { margin-top: 16px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
