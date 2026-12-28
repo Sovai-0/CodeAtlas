@@ -1,0 +1,10 @@
+.git
+.github
+.codeatlas
+target
+output
+dist-release
+dist-stage
+models
+ui/node_modules
+ui/dist
