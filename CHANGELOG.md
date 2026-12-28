@@ -1,8 +1,13 @@
-# CodeAtlas 0.6.1
+# CodeAtlas 0.6.2
 
 [English](#en) · [Русский](#ru)
 
 <a id="en"></a>
+
+## Changes in 0.6.2
+
+- **MCP behavioral annotations & 100% schema coverage:** All seven MCP tools now declare standard MCP safety annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), 100% parameter descriptions, and concise tool-routing guidance while keeping prompt token overhead compact.
+- **Container & registry packaging:** Added `glama.json`, `Dockerfile`, and `.dockerignore` for automated MCP registry inspection and containerized stdio usage.
 
 ## Changes in 0.6.1
 
@@ -50,6 +55,11 @@
 ---
 
 <a id="ru"></a>
+
+## Что изменилось в 0.6.2
+
+- **MCP-аннотации безопасности и 100% покрытие схем параметров:** все семь инструментов MCP теперь объявляют стандартные флаги поведения (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), полные краткие описания каждого параметра и подсказки по выбору инструмента при сохранении компактного расхода токенов.
+- **Контейнеризация и реестры MCP:** добавлены `glama.json`, `Dockerfile` и `.dockerignore` для автоматической инспекции в каталогах MCP и запуска сервера по `stdio` в контейнере.
 
 ## Что изменилось в 0.6.1
 

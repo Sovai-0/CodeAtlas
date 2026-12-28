@@ -27,93 +27,135 @@ use std::{
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct ContextArgs {
-    /// Short 3-6 term query, symbol, or path.
+    /// Short 3-6 term task query, symbol, or path.
     query: String,
-    /// Repo name or root path (multi-repo only).
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
-    /// L0 (map), L1 (targets), L2 (graph+excerpt, default), L3 (+slices), L4 (full).
+    /// Tier: "L0" (map), "L1" (targets), "L2" (default, graph+excerpt), "L3" (+slices), "L4" (full).
     level: Option<String>,
-    /// BPE token budget.
+    /// Maximum BPE token budget.
     max_tokens: Option<usize>,
+    /// Session key to deduplicate excerpts across turns.
     session_id: Option<String>,
+    /// Base revision to include structural delta from.
     since_rev: Option<u64>,
+    /// Relative path prefixes to restrict candidates.
     scope_paths: Option<Vec<String>>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct InspectArgs {
-    /// Node ID, symbol, route, or relative path.
+    /// Symbol name, node ID, route, or relative path.
     target: String,
-    /// Destination symbol/file for `mode="path"`.
+    /// Destination symbol or file (required for mode="path").
     to: Option<String>,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
-    /// "impact" (default), "flow", "path" (with `to`), "symbol", "callers", "callees", "deps", "tests", or "module".
+    /// "impact" (default), "flow", "path", "symbol", "callers", "callees", "deps", "tests", or "module".
     mode: Option<String>,
+    /// Maximum traversal hops.
     depth: Option<usize>,
+    /// Maximum nodes or edges returned (1-80).
     limit: Option<usize>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct SearchArgs {
+    /// Identifier, phrase, or natural-language query.
     query: String,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
-    /// "all" (default), "symbol", or "semantic".
+    /// "all" (default hybrid), "symbol", or "semantic".
     mode: Option<String>,
+    /// Maximum hits returned (1-40, default 12).
     limit: Option<usize>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct DeltaArgs {
+    /// Base index revision to diff against current index.
     since_rev: Option<u64>,
+    /// Session ID whose last revision acts as baseline.
     session_id: Option<String>,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct MemoryArgs {
-    /// "search", "record", "list", or "archive".
+    /// "search", "list", "record", or "archive".
     action: String,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
-    /// "decision", "solved_bug", "known_issue", or "convention".
+    /// Note kind for record: "decision" (default), "solved_bug", "known_issue", or "convention".
     kind: Option<String>,
+    /// Search terms for action="search".
     query: Option<String>,
+    /// Short note title for action="record".
     title: Option<String>,
+    /// Concise takeaway for action="record".
     summary: Option<String>,
+    /// Extended rationale for action="record".
     details: Option<String>,
+    /// Related symbol names or relative file paths.
     anchors: Option<Vec<String>>,
+    /// Topic labels for filtering notes.
     tags: Option<Vec<String>>,
+    /// Note ID to archive for action="archive".
     id: Option<String>,
+    /// Author or agent identifier.
     agent: Option<String>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct HandoffArgs {
-    /// "create", "get", "claim", "complete", or "list".
+    /// "create", "claim", "get", "complete", or "list".
     action: String,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
+    /// Subtask ID for "claim", "get", or "complete".
     task_id: Option<String>,
+    /// Subtask title for action="create".
     title: Option<String>,
+    /// Worker role label for action="create" (default "worker").
     role: Option<String>,
+    /// Subtask objective for action="create".
     goal: Option<String>,
+    /// Invariants or guardrails for action="create".
     constraints: Option<Vec<String>>,
+    /// Relative paths reserved by advisory lock.
     scope_paths: Option<Vec<String>>,
+    /// Prerequisite subtask IDs for action="create".
     depends_on: Option<Vec<String>>,
+    /// Agent identifier creating or claiming the task.
     agent: Option<String>,
+    /// Completion summary for action="complete".
     summary: Option<String>,
+    /// Architectural decision recorded on "complete".
     decision: Option<String>,
+    /// Context BPE budget attached on "create" (default 1000).
     max_tokens: Option<usize>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RefreshArgs {
+    /// Full re-index from source when true (default false).
     rebuild: Option<bool>,
+    /// Target repo name or path (multi-repo only).
     project: Option<String>,
+    /// "acf" (default compact text) or "json".
     format: Option<String>,
 }
 
@@ -645,7 +687,14 @@ fn wants_json(fmt: Option<&str>) -> bool {
 #[tool_router]
 impl Atlas {
     #[tool(
-        description = "Primary turn-1 tool: ranked L0-L4 context ([excerpt], [read], [chain], [proof], [focus], memory, delta) within a BPE budget"
+        description = "Build a token-budgeted code context pack (L0-L4), returning @atlas ACF text (or JSON) with [excerpt], [read] spans, [chain], [proof], [focus], memory, and delta. Call first on turn 1; use atlas_inspect for specific graph edges or atlas_search for raw hit lists.",
+        annotations(
+            title = "Build Context Pack",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn atlas_context(
         &self,
@@ -690,7 +739,14 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Inspect target flow, shortest path (`mode='path'` + `to`), impact, symbol, callers, callees, deps, tests, or module"
+        description = "Query the AST graph or symbol source for target, returning @atlas ACF text (or JSON) for impact, flow, shortest path (requires to), symbol, callers, callees, deps, tests, or module. Use after atlas_context to trace exact edges; prefer atlas_context for initial discovery.",
+        annotations(
+            title = "Inspect Code Graph",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn atlas_inspect(
         &self,
@@ -825,7 +881,14 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Hybrid RRF search across symbols, AST FTS5, and local multilingual embeddings"
+        description = "Search symbols, AST FTS5 tokens, and local multilingual embeddings via RRF, returning ranked file:line hits as @atlas ACF text (or JSON). Use for direct symbol or concept lookup when a full atlas_context pack is unnecessary.",
+        annotations(
+            title = "Hybrid Code Search",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn atlas_search(
         &self,
@@ -851,7 +914,14 @@ impl Atlas {
     }
 
     #[tool(
-        description = "AST symbol, signature, architecture, and test diff since revision or session_id"
+        description = "Compute structural AST symbol, signature, dependency, and test diffs since since_rev or session_id as @atlas ACF text (or JSON). Use after edits, atlas_refresh, or branch switches instead of re-fetching atlas_context.",
+        annotations(
+            title = "Compute Structural Delta",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn atlas_delta(
         &self,
@@ -869,7 +939,14 @@ impl Atlas {
     }
 
     #[tool(
-        description = "Search, list, record, or archive persistent project notes (architectural decisions, solved_bugs, known_issues, conventions)"
+        description = "Search, list, record, or archive persistent workspace notes (.codeatlas), returning @atlas ACF text (or JSON). search/list are read-only; record appends a note and archive marks id archived. Record only non-obvious architectural decisions; atlas_context surfaces matching notes automatically.",
+        annotations(
+            title = "Manage Project Memory",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn atlas_memory(
         &self,
@@ -937,7 +1014,16 @@ impl Atlas {
         }
     }
 
-    #[tool(description = "Multi-agent subtask handoff and file lock coordination")]
+    #[tool(
+        description = "Manage multi-agent subtasks and advisory path locks (.codeatlas), returning @atlas ACF text (or JSON). Actions: create (new task), claim (lock scope_paths), get (read task and lock conflicts), complete (release locks with summary/decision), list (all tasks/locks). Use atlas_memory for standalone notes.",
+        annotations(
+            title = "Coordinate Subtask Handoffs",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
     async fn atlas_handoff(
         &self,
         Parameters(args): Parameters<HandoffArgs>,
@@ -1037,7 +1123,16 @@ impl Atlas {
         }
     }
 
-    #[tool(description = "Incrementally scan changed files and update the CodeAtlas index")]
+    #[tool(
+        description = "Incrementally rescan changed files and update .codeatlas/index.db, returning revision and file counts as @atlas ACF text (or JSON). Pass rebuild=true for full re-index; requires an existing index. Call after edits or branch switches before atlas_delta or atlas_inspect.",
+        annotations(
+            title = "Refresh Code Index",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn atlas_refresh(
         &self,
         Parameters(args): Parameters<RefreshArgs>,

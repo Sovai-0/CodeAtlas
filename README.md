@@ -8,21 +8,21 @@ English · [Русский](README.ru.md)
 
 CodeAtlas helps your coding agent find the lines that answer a question. Indexing, search and the embedding model run locally without an API key. Your agent may send retrieved context to its provider.
 
-**[Download the latest stable release](https://github.com/Sovai-0/CodeAtlas/releases/latest)** · [What changed in 0.6.1](CHANGELOG.md#en)
+**[Download the latest stable release](https://github.com/Sovai-0/CodeAtlas/releases/latest)** · [What changed in 0.6.2](CHANGELOG.md#en)
 
 “When is shipping free?” → `shipping.py:1–4` → the agent reads the condition and verifies that an order of 50 or more returns 0.
 
 ![Desktop Context with the ParcelDemo sample](docs/first-context.png)
 
-## Installation and upgrade to 0.6.1
+## Installation and upgrade to 0.6.2
 
-This guide covers **0.6.1**. Check the version on the release page before installing. Choose Desktop for the graph and guided setup, or the portable CLI for terminal use.
+This guide covers **0.6.2**. Check the version on the release page before installing. Choose Desktop for the graph and guided setup, or the portable CLI for terminal use.
 
 | Platform | Desktop | Portable CLI |
 |---|---|---|
-| Windows x64 | [EXE](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_x64-setup.exe) | [ZIP](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-windows-x64.zip) |
-| macOS Apple Silicon (arm64) | [DMG](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_aarch64.dmg) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-macos-arm64.tar.gz) |
-| Linux x64 (Debian / Ubuntu) | [DEB](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.1_amd64.deb) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-linux-x64.tar.gz) |
+| Windows x64 | [EXE](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.2_x64-setup.exe) | [ZIP](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-windows-x64.zip) |
+| macOS Apple Silicon (arm64) | [DMG](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.2_aarch64.dmg) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-macos-arm64.tar.gz) |
+| Linux x64 (Debian / Ubuntu) | [DEB](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/CodeAtlas_0.6.2_amd64.deb) | [tar.gz](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/codeatlas-linux-x64.tar.gz) |
 
 Before opening the file, compare its SHA256 with [SHA256SUMS.txt](https://github.com/Sovai-0/CodeAtlas/releases/latest/download/SHA256SUMS.txt). Use `Get-FileHash FILE -Algorithm SHA256` in PowerShell, `shasum -a 256 FILE` on macOS or `sha256sum FILE` on Linux. Replace FILE with the download name. If SmartScreen or Gatekeeper blocks a build, stop and verify its origin and checksum. Keep OS protection enabled.
 
